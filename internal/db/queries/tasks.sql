@@ -9,6 +9,11 @@ RETURNING id;
 -- name: GetTask :one
 SELECT * FROM tasks WHERE id = $1;
 
+-- name: GetTaskOptions :many
+-- The typed JSONB columns of several tasks, for handing claimed runs to
+-- workers.
+SELECT id, headers, retry_strategy FROM tasks WHERE id = ANY(@ids::uuid[]);
+
 -- name: ListTasks :many
 SELECT t.id, t.task_name, t.status, t.max_attempts, t.created_at, t.completed_at,
        q.name as queue_name

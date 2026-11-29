@@ -36,6 +36,7 @@ go_test(
     embed = [":db"],
     tags = ["requires-docker"],
     deps = [
+        "//internal/db/dbtypes",
         "//internal/db/gen",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",

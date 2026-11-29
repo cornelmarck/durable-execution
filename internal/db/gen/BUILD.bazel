@@ -16,6 +16,7 @@ go_library(
     importpath = "github.com/cornelmarck/durable-execution/internal/db/gen",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/db/dbtypes",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",

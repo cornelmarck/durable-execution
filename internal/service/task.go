@@ -11,6 +11,7 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
+	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 )
 
@@ -28,15 +29,9 @@ func (s *Service) CreateTask(ctx context.Context, queueName string, req apiv1.Cr
 		return nil, err
 	}
 
-	var params, headers, retryStrategy []byte
+	var params []byte
 	if req.Params != nil {
 		params, _ = json.Marshal(req.Params)
-	}
-	if req.Headers != nil {
-		headers, _ = json.Marshal(req.Headers)
-	}
-	if req.RetryStrategy != nil {
-		retryStrategy, _ = json.Marshal(req.RetryStrategy)
 	}
 
 	maxAttempts := defaultMaxAttempts
@@ -70,8 +65,8 @@ func (s *Service) CreateTask(ctx context.Context, queueName string, req apiv1.Cr
 			QueueID:          queue.ID,
 			TaskName:         req.TaskName,
 			Params:           params,
-			Headers:          headers,
-			RetryStrategy:    retryStrategy,
+			Headers:          dbtypes.StringMap(req.Headers),
+			RetryStrategy:    retryStrategyToDB(req.RetryStrategy),
 			MaxAttempts:      maxAttempts,
 			StartTimeout:     startTimeout,
 			ExecutionTimeout: executionTimeout,
@@ -114,78 +109,65 @@ func (s *Service) ClaimTasks(ctx context.Context, queueName string, req apiv1.Cl
 		return nil, err
 	}
 
-	claimParams := dbgen.ClaimRunsParams{
-		QueueID:             queue.ID,
-		Limit:               req.Limit,
-		ClaimTimeoutSeconds: req.ClaimTimeout,
-	}
-
-	rows, err := s.store.ClaimRuns(ctx, claimParams)
+	tasks, err := s.claimRuns(ctx, queue.ID, req.Limit, req.ClaimTimeout)
 	if err != nil {
 		return nil, err
 	}
 
 	// Long-poll: wait for runs if none are immediately available.
-	if len(rows) == 0 && s.notifier != nil && req.LongPollSeconds != nil && *req.LongPollSeconds > 0 {
+	if len(tasks) == 0 && s.notifier != nil && req.LongPollSeconds != nil && *req.LongPollSeconds > 0 {
 		deadline := time.After(time.Duration(*req.LongPollSeconds) * time.Second)
-		for len(rows) == 0 {
+	wait:
+		for len(tasks) == 0 {
 			// Obtain the signal channel before claiming so we don't miss
 			// notifications that arrive between the claim and the wait.
 			sig := s.notifier.Signal(queueName)
 
-			rows, err = s.store.ClaimRuns(ctx, claimParams)
+			tasks, err = s.claimRuns(ctx, queue.ID, req.Limit, req.ClaimTimeout)
 			if err != nil {
 				return nil, err
 			}
-			if len(rows) > 0 {
+			if len(tasks) > 0 {
 				break
 			}
 
 			select {
 			case <-sig:
-				continue
 			case <-deadline:
-				// Timeout elapsed; return empty response.
-				rows = nil
+				break wait
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-
-			if rows == nil {
-				break
-			}
 		}
-	}
-
-	tasks := make([]apiv1.ClaimedTask, 0, len(rows))
-	for _, r := range rows {
-		ct := apiv1.ClaimedTask{
-			RunID:       uuidString(r.ID),
-			TaskID:      uuidString(r.TaskID),
-			Attempt:     r.Attempt,
-			TaskName:    r.TaskName,
-			Params:      r.TaskParams,
-			MaxAttempts: r.TaskMaxAttempts,
-		}
-
-		if len(r.TaskHeaders) > 0 {
-			var hdrs map[string]string
-			if err := json.Unmarshal(r.TaskHeaders, &hdrs); err == nil {
-				ct.Headers = hdrs
-			}
-		}
-
-		if len(r.TaskRetryStrategy) > 0 {
-			var rs apiv1.RetryStrategy
-			if err := json.Unmarshal(r.TaskRetryStrategy, &rs); err == nil {
-				ct.RetryStrategy = &rs
-			}
-		}
-
-		tasks = append(tasks, ct)
 	}
 
 	return &apiv1.ClaimTasksResponse{Tasks: tasks}, nil
+}
+
+// retryStrategyToDB converts an API retry strategy to its stored form. The
+// fields are the same; only the package differs.
+func retryStrategyToDB(rs *apiv1.RetryStrategy) *dbtypes.RetryStrategy {
+	if rs == nil {
+		return nil
+	}
+	return &dbtypes.RetryStrategy{
+		Kind:        string(rs.Kind),
+		BaseSeconds: rs.BaseSeconds,
+		Factor:      rs.Factor,
+		MaxSeconds:  rs.MaxSeconds,
+	}
+}
+
+func retryStrategyFromDB(rs *dbtypes.RetryStrategy) *apiv1.RetryStrategy {
+	if rs == nil {
+		return nil
+	}
+	return &apiv1.RetryStrategy{
+		Kind:        apiv1.RetryStrategyKind(rs.Kind),
+		BaseSeconds: rs.BaseSeconds,
+		Factor:      rs.Factor,
+		MaxSeconds:  rs.MaxSeconds,
+	}
 }
 
 func (s *Service) ListTasks(ctx context.Context, queueName, status, taskName, cursor *string, limit int32) (*apiv1.ListTasksResponse, error) {

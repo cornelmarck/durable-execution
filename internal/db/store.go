@@ -21,6 +21,14 @@ var (
 
 )
 
+// IsDecodeError reports whether err is a failure to decode a column into its
+// Go type, such as a typed JSONB column holding JSON of the wrong shape. It
+// means the row's data is bad, not that the query or connection failed.
+func IsDecodeError(err error) bool {
+	var scanErr pgx.ScanArgError
+	return errors.As(err, &scanErr)
+}
+
 // Store wraps the sqlc-generated Queries with a connection pool and
 // transaction support. All query methods are available directly via embedding.
 type Store struct {

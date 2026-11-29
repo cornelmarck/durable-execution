@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +11,7 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
+	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 )
 
@@ -158,31 +158,14 @@ func (s *Service) FailRun(ctx context.Context, runID string, req apiv1.FailRunRe
 			return txErr
 		}
 
-		if run.Attempt < task.MaxAttempts {
-			delay := retryDelay(task.RetryStrategy, run.Attempt)
-			scheduledAt := time.Now().Add(delay)
-
-			nextRun, txErr := q.CreateRun(ctx, dbgen.CreateRunParams{
-				TaskID:      run.TaskID,
-				Attempt:     run.Attempt + 1,
-				ScheduledAt: pgtype.Timestamptz{Time: scheduledAt, Valid: true},
-			})
-			if txErr != nil {
-				return txErr
-			}
-
-			nextID := uuidString(nextRun.ID)
+		next, at, txErr := retryOrFailTask(ctx, q, task, run.Attempt)
+		if txErr != nil {
+			return txErr
+		}
+		if next != nil {
+			nextID := uuidString(next.ID)
 			resp.NextRunID = &nextID
-			resp.NextAttemptAt = &scheduledAt
-		} else {
-			now := time.Now()
-			if txErr := q.UpdateTaskStatus(ctx, dbgen.UpdateTaskStatusParams{
-				ID:          task.ID,
-				Status:      dbgen.TaskStatusFailed,
-				CompletedAt: pgtype.Timestamptz{Time: now, Valid: true},
-			}); txErr != nil {
-				return txErr
-			}
+			resp.NextAttemptAt = &at
 		}
 		return nil
 	})
@@ -212,17 +195,12 @@ func (s *Service) ScheduleRun(ctx context.Context, runID string, req apiv1.Sched
 	}, nil
 }
 
-func retryDelay(retryStrategyJSON []byte, attempt int32) time.Duration {
-	if len(retryStrategyJSON) == 0 {
+func retryDelay(rs *dbtypes.RetryStrategy, attempt int32) time.Duration {
+	if rs == nil {
 		return defaultRetryDelay
 	}
 
-	var rs apiv1.RetryStrategy
-	if err := json.Unmarshal(retryStrategyJSON, &rs); err != nil {
-		return defaultRetryDelay
-	}
-
-	switch rs.Kind {
+	switch apiv1.RetryStrategyKind(rs.Kind) {
 	case apiv1.RetryFixed:
 		return time.Duration(rs.BaseSeconds * float64(time.Second))
 	case apiv1.RetryExponential:

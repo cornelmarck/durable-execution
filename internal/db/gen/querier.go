@@ -11,6 +11,9 @@ import (
 )
 
 type Querier interface {
+	// Claims pending runs of pending tasks. The task's typed JSONB columns are
+	// loaded separately (GetTaskOptions), so a row that fails to decode can be
+	// told apart from the rest of the batch.
 	ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error)
 	CleanupCompletedRuns(ctx context.Context, ttlSeconds int32) error
 	CleanupEvents(ctx context.Context, ttlSeconds int32) error
@@ -22,6 +25,10 @@ type Querier interface {
 	CreateTask(ctx context.Context, arg CreateTaskParams) (pgtype.UUID, error)
 	CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunParams) (WorkflowRun, error)
 	DeleteQueue(ctx context.Context, id pgtype.UUID) error
+	// Fails the queue's runs whose claim expired before the worker completed or
+	// failed them, so that an expired claim uses up an attempt like a failure
+	// does. The caller schedules the next attempt or fails the task.
+	ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]ExpireClaimsRow, error)
 	ExpireTimedOutWaiters(ctx context.Context) ([]Run, error)
 	ExtendRunClaim(ctx context.Context, arg ExtendRunClaimParams) error
 	FailRun(ctx context.Context, arg FailRunParams) error
@@ -32,6 +39,9 @@ type Querier interface {
 	GetRun(ctx context.Context, id pgtype.UUID) (Run, error)
 	GetRunsByTask(ctx context.Context, taskID pgtype.UUID) ([]Run, error)
 	GetTask(ctx context.Context, id pgtype.UUID) (Task, error)
+	// The typed JSONB columns of several tasks, for handing claimed runs to
+	// workers.
+	GetTaskOptions(ctx context.Context, ids []pgtype.UUID) ([]GetTaskOptionsRow, error)
 	GetWorkflowRun(ctx context.Context, id pgtype.UUID) (WorkflowRun, error)
 	ListQueues(ctx context.Context) ([]Queue, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)

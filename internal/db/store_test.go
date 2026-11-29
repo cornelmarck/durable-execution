@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -185,7 +186,7 @@ func TestTasks(t *testing.T) {
 		q := createTestQueue(t, s, "task-queue")
 
 		params := []byte(`{"input":"hello"}`)
-		headers := []byte(`{"x-trace":"abc"}`)
+		headers := dbtypes.StringMap{"x-trace": "abc"}
 
 		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{
 			QueueID:          q.ID,
@@ -205,7 +206,7 @@ func TestTasks(t *testing.T) {
 		assert.Equal(t, q.ID, task.QueueID)
 		assert.Equal(t, "my-task", task.TaskName)
 		assert.JSONEq(t, `{"input":"hello"}`, string(task.Params))
-		assert.JSONEq(t, `{"x-trace":"abc"}`, string(task.Headers))
+		assert.Equal(t, dbtypes.StringMap{"x-trace": "abc"}, task.Headers)
 		assert.Equal(t, int32(5), task.MaxAttempts)
 		assert.Equal(t, dbgen.TaskStatusPending, task.Status)
 	})
@@ -277,6 +278,66 @@ func TestRuns(t *testing.T) {
 		assert.JSONEq(t, `{"key":"value"}`, string(claimed[0].TaskParams))
 	})
 
+	t.Run("claim returns task columns for the queue only", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "cols-queue")
+		other := createTestQueue(t, s, "other-queue")
+
+		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{
+			QueueID:       q.ID,
+			TaskName:      "cols-task",
+			Params:        []byte(`{"p":1}`),
+			Headers:       dbtypes.StringMap{"h": "v"},
+			RetryStrategy: &dbtypes.RetryStrategy{Kind: "fixed", BaseSeconds: 5},
+			MaxAttempts:   4,
+		})
+		require.NoError(t, err)
+		run := createTestRun(t, s, taskID)
+		_ = createTestRun(t, s, createTestTask(t, s, other.ID, "other-task"))
+
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
+			ClaimTimeoutSeconds: 60,
+			QueueID:             q.ID,
+			Limit:               10,
+		})
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+		c := claimed[0]
+		assert.Equal(t, run.ID, c.ID)
+		assert.Equal(t, taskID, c.TaskID)
+		assert.Equal(t, "cols-task", c.TaskName)
+		assert.JSONEq(t, `{"p":1}`, string(c.TaskParams))
+		assert.Equal(t, int32(4), c.TaskMaxAttempts)
+
+		opts, err := s.GetTaskOptions(ctx, []pgtype.UUID{c.TaskID})
+		require.NoError(t, err)
+		require.Len(t, opts, 1)
+		assert.Equal(t, dbtypes.StringMap{"h": "v"}, opts[0].Headers)
+		assert.Equal(t, &dbtypes.RetryStrategy{Kind: "fixed", BaseSeconds: 5}, opts[0].RetryStrategy)
+	})
+
+	t.Run("claim skips runs of finished tasks", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "finished-queue")
+		taskID := createTestTask(t, s, q.ID, "finished-task")
+		_ = createTestRun(t, s, taskID)
+		require.NoError(t, s.UpdateTaskStatus(ctx, dbgen.UpdateTaskStatusParams{
+			ID:          taskID,
+			Status:      dbgen.TaskStatusCompleted,
+			CompletedAt: validTimestamptz(time.Now()),
+		}))
+
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
+			ClaimTimeoutSeconds: 60,
+			QueueID:             q.ID,
+			Limit:               10,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, claimed)
+	})
+
 	t.Run("claim skips future scheduled", func(t *testing.T) {
 		s := newTestStore(t)
 		ctx := context.Background()
@@ -300,38 +361,54 @@ func TestRuns(t *testing.T) {
 		assert.Empty(t, claimed)
 	})
 
-	t.Run("claim reclaims expired", func(t *testing.T) {
+	t.Run("expire claims fails expired runs only", func(t *testing.T) {
 		s := newTestStore(t)
 		ctx := context.Background()
-		q := createTestQueue(t, s, "reclaim-queue")
-		taskID := createTestTask(t, s, q.ID, "reclaim-task")
-		run := createTestRun(t, s, taskID)
+		q := createTestQueue(t, s, "expire-queue")
+		other := createTestQueue(t, s, "expire-other")
+		expiredRun := createTestRun(t, s, createTestTask(t, s, q.ID, "expired"))
+		liveRun := createTestRun(t, s, createTestTask(t, s, q.ID, "live"))
+		otherRun := createTestRun(t, s, createTestTask(t, s, other.ID, "other"))
+		pendingRun := createTestRun(t, s, createTestTask(t, s, q.ID, "pending"))
 
-		// Claim the run with a very short timeout.
-		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
-			ClaimTimeoutSeconds: 1,
-			QueueID:             q.ID,
-			Limit:                 1,
-		})
+		for _, queueID := range []pgtype.UUID{q.ID, other.ID} {
+			_, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: queueID, Limit: 2})
+			require.NoError(t, err)
+		}
+		// Expire two of the claims: one in this queue, one in the other.
+		_, err := testPool.Exec(ctx,
+			"UPDATE runs SET claim_expires_at = now() - interval '1 second' WHERE id = ANY($1)",
+			[]pgtype.UUID{expiredRun.ID, otherRun.ID})
+		require.NoError(t, err)
+
+		expired, err := s.ExpireClaims(ctx, q.ID)
+		require.NoError(t, err)
+		require.Len(t, expired, 1)
+		assert.Equal(t, expiredRun.ID, expired[0].ID)
+		assert.Equal(t, expiredRun.TaskID, expired[0].TaskID)
+		assert.Equal(t, int32(1), expired[0].Attempt)
+
+		got, err := s.GetRun(ctx, expiredRun.ID)
+		require.NoError(t, err)
+		assert.Equal(t, dbgen.RunStatusFailed, got.Status)
+		assert.Equal(t, "claim expired", got.Error.String)
+		assert.True(t, got.CompletedAt.Valid)
+
+		for id, want := range map[pgtype.UUID]dbgen.RunStatus{
+			liveRun.ID:    dbgen.RunStatusClaimed, // claim not expired
+			otherRun.ID:   dbgen.RunStatusClaimed, // other queue
+			pendingRun.ID: dbgen.RunStatusPending, // never claimed (limit 2)
+		} {
+			r, err := s.GetRun(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, want, r.Status)
+		}
+
+		// An expired run is no longer claimable.
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, claimed, 1)
-		assert.Equal(t, run.ID, claimed[0].ID)
-
-		// Manually expire the claim by setting claim_expires_at to the past.
-		_, err = testPool.Exec(ctx,
-			"UPDATE runs SET claim_expires_at = now() - interval '1 second' WHERE id = $1",
-			run.ID)
-		require.NoError(t, err)
-
-		// Reclaim should pick it up.
-		reclaimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
-			ClaimTimeoutSeconds: 60,
-			QueueID:             q.ID,
-			Limit:                 10,
-		})
-		require.NoError(t, err)
-		require.Len(t, reclaimed, 1)
-		assert.Equal(t, run.ID, reclaimed[0].ID)
+		assert.Equal(t, pendingRun.ID, claimed[0].ID)
 	})
 
 	t.Run("complete run", func(t *testing.T) {
@@ -589,7 +666,7 @@ func TestWorkflowRuns(t *testing.T) {
 		ctx := context.Background()
 
 		inputs, _ := json.Marshal(map[string]string{"foo": "bar"})
-		tags, _ := json.Marshal([]string{"tag1", "tag2"})
+		tags := dbtypes.StringMap{"team": "orders"}
 
 		wr, err := s.CreateWorkflowRun(ctx, dbgen.CreateWorkflowRunParams{
 			WorkflowName:    "order-flow",
@@ -609,6 +686,7 @@ func TestWorkflowRuns(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, wr.ID, got.ID)
 		assert.Equal(t, wr.WorkflowName, got.WorkflowName)
+		assert.Equal(t, tags, got.Tags)
 	})
 
 	t.Run("update status and result", func(t *testing.T) {
@@ -725,4 +803,121 @@ func TestExecTx(t *testing.T) {
 		_, err = s.GetQueueByName(ctx, "rollback-queue")
 		require.Error(t, err, "queue should not exist after rollback")
 	})
+}
+
+// TestJSONColumns pins the stored format of the typed JSONB columns, which rows
+// already in the database depend on.
+func TestJSONColumns(t *testing.T) {
+	factor := 3.0
+	maxSeconds := 60.0
+
+	t.Run("writes the stored format", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "json-queue")
+
+		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{
+			QueueID:  q.ID,
+			TaskName: "json-task",
+			Headers:  dbtypes.StringMap{"h": "v"},
+			RetryStrategy: &dbtypes.RetryStrategy{
+				Kind: "exponential", BaseSeconds: 1.5, Factor: &factor, MaxSeconds: &maxSeconds,
+			},
+			MaxAttempts: 1,
+		})
+		require.NoError(t, err)
+
+		var headers, retry string
+		err = testPool.QueryRow(ctx,
+			`SELECT headers::text, retry_strategy::text FROM tasks WHERE id = $1`, taskID,
+		).Scan(&headers, &retry)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"h":"v"}`, headers)
+		assert.JSONEq(t, `{"kind":"exponential","base_seconds":1.5,"factor":3,"max_seconds":60}`, retry)
+	})
+
+	t.Run("reads the stored format", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "json-queue")
+
+		var taskID pgtype.UUID
+		err := testPool.QueryRow(ctx, `
+			INSERT INTO tasks (queue_id, task_name, headers, retry_strategy, max_attempts, start_timeout, execution_timeout)
+			VALUES ($1, 'raw-task', '{"h":"v"}', '{"kind":"exponential","base_seconds":1.5,"factor":3,"max_seconds":60}', 1, 0, 0)
+			RETURNING id`, q.ID,
+		).Scan(&taskID)
+		require.NoError(t, err)
+
+		task, err := s.GetTask(ctx, taskID)
+		require.NoError(t, err)
+		assert.Equal(t, dbtypes.StringMap{"h": "v"}, task.Headers)
+		assert.Equal(t, &dbtypes.RetryStrategy{
+			Kind: "exponential", BaseSeconds: 1.5, Factor: &factor, MaxSeconds: &maxSeconds,
+		}, task.RetryStrategy)
+	})
+
+	t.Run("nil values are stored as NULL", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "json-queue")
+
+		taskID := createTestTask(t, s, q.ID, "nil-task")
+		var headersNull, retryNull bool
+		err := testPool.QueryRow(ctx,
+			`SELECT headers IS NULL, retry_strategy IS NULL FROM tasks WHERE id = $1`, taskID,
+		).Scan(&headersNull, &retryNull)
+		require.NoError(t, err)
+		assert.True(t, headersNull, "headers")
+		assert.True(t, retryNull, "retry_strategy")
+
+		task, err := s.GetTask(ctx, taskID)
+		require.NoError(t, err)
+		assert.Nil(t, task.Headers)
+		assert.Nil(t, task.RetryStrategy)
+	})
+
+	t.Run("JSON null reads as nil", func(t *testing.T) {
+		// The service used to store missing workflow tags as JSON null.
+		s := newTestStore(t)
+		ctx := context.Background()
+
+		var id pgtype.UUID
+		err := testPool.QueryRow(ctx,
+			`INSERT INTO workflow_runs (workflow_name, tags) VALUES ('legacy', 'null') RETURNING id`,
+		).Scan(&id)
+		require.NoError(t, err)
+
+		wr, err := s.GetWorkflowRun(ctx, id)
+		require.NoError(t, err)
+		assert.Nil(t, wr.Tags)
+	})
+}
+
+func TestDecodeErrors(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	q := createTestQueue(t, s, "decode-queue")
+
+	good := createTestTask(t, s, q.ID, "good")
+	var bad pgtype.UUID
+	err := testPool.QueryRow(ctx, `
+		INSERT INTO tasks (queue_id, task_name, headers, max_attempts, start_timeout, execution_timeout)
+		VALUES ($1, 'bad', '{"h": 1}', 1, 0, 0) RETURNING id`, q.ID,
+	).Scan(&bad)
+	require.NoError(t, err)
+
+	_, err = s.GetTaskOptions(ctx, []pgtype.UUID{good, bad})
+	require.Error(t, err)
+	assert.True(t, IsDecodeError(err), "batched read: %v", err)
+
+	_, err = s.GetTask(ctx, bad)
+	assert.True(t, IsDecodeError(err), "single read: %v", err)
+
+	_, err = s.GetTask(ctx, good)
+	require.NoError(t, err)
+
+	assert.False(t, IsDecodeError(ErrNotFound))
+	_, err = s.GetTask(ctx, pgtype.UUID{Bytes: [16]byte{9}, Valid: true})
+	assert.False(t, IsDecodeError(err), "not found is not a decode error")
 }

@@ -11,3 +11,18 @@ sql:
         emit_json_tags: true
         emit_empty_slices: true
         emit_interface: true
+        # JSONB columns with a fixed shape get typed fields instead of []byte.
+        overrides:
+          - column: "tasks.retry_strategy"
+            go_type:
+              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+              type: "RetryStrategy"
+              pointer: true
+          - column: "tasks.headers"
+            go_type:
+              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+              type: "StringMap"
+          - column: "workflow_runs.tags"
+            go_type:
+              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+              type: "StringMap"

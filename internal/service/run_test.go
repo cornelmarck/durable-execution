@@ -55,49 +55,43 @@ func TestRetryDelay(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		json    []byte
+		rs      *apiv1.RetryStrategy
 		attempt int32
 		want    time.Duration
 	}{
 		{
-			name:    "empty JSON returns default",
-			json:    nil,
-			attempt: 1,
-			want:    defaultRetryDelay,
-		},
-		{
-			name:    "invalid JSON returns default",
-			json:    []byte(`{invalid`),
+			name:    "no strategy returns default",
+			rs:      nil,
 			attempt: 1,
 			want:    defaultRetryDelay,
 		},
 		{
 			name:    "fixed strategy",
-			json:    mustJSON(apiv1.RetryStrategy{Kind: apiv1.RetryFixed, BaseSeconds: 5}),
+			rs:      &apiv1.RetryStrategy{Kind: apiv1.RetryFixed, BaseSeconds: 5},
 			attempt: 3,
 			want:    5 * time.Second,
 		},
 		{
 			name:    "exponential default factor",
-			json:    mustJSON(apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1}),
+			rs:      &apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1},
 			attempt: 3,
 			want:    4 * time.Second, // 1 * 2^(3-1) = 4
 		},
 		{
 			name:    "exponential custom factor",
-			json:    mustJSON(apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1, Factor: float64Ptr(3)}),
+			rs:      &apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1, Factor: float64Ptr(3)},
 			attempt: 3,
 			want:    9 * time.Second, // 1 * 3^(3-1) = 9
 		},
 		{
 			name:    "exponential max cap",
-			json:    mustJSON(apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1, MaxSeconds: float64Ptr(5)}),
+			rs:      &apiv1.RetryStrategy{Kind: apiv1.RetryExponential, BaseSeconds: 1, MaxSeconds: float64Ptr(5)},
 			attempt: 10,
 			want:    5 * time.Second,
 		},
 		{
 			name:    "unknown kind uses base_seconds",
-			json:    mustJSON(apiv1.RetryStrategy{Kind: "unknown", BaseSeconds: 7}),
+			rs:      &apiv1.RetryStrategy{Kind: "unknown", BaseSeconds: 7},
 			attempt: 1,
 			want:    7 * time.Second,
 		},
@@ -105,7 +99,7 @@ func TestRetryDelay(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := retryDelay(tt.json, tt.attempt)
+			got := retryDelay(retryStrategyToDB(tt.rs), tt.attempt)
 			assert.Equal(t, tt.want, got)
 		})
 	}
@@ -246,12 +240,4 @@ func TestWaitForEvent_Sleeping(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, apiv1.WaitResultSleeping, resp.Status)
 	assert.Equal(t, 1, len(mock.SetRunSleepingCalls()))
-}
-
-func mustJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err)
-	}
-	return b
 }

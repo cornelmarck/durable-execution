@@ -16,26 +16,26 @@ UPDATE runs
 SET status = 'claimed',
     claimed_at = now(),
     claim_expires_at = now() + make_interval(secs => $1::int)
-WHERE id IN (
+FROM tasks t
+WHERE t.id = runs.task_id
+  AND runs.id IN (
+    -- Locks the runs to claim; SKIP LOCKED lets concurrent claimers take
+    -- different runs instead of blocking on each other.
     SELECT r.id
     FROM runs r
-    JOIN tasks t ON t.id = r.task_id
-    WHERE t.queue_id = $2
-      AND (
-          r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
-      )
+    JOIN tasks qt ON qt.id = r.task_id
+    WHERE qt.queue_id = $2
+      AND qt.status = 'pending'
+      AND r.status = 'pending'
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
     FOR UPDATE OF r SKIP LOCKED
     LIMIT $3
-)
+  )
 RETURNING runs.id, runs.task_id, runs.attempt, runs.status, runs.result, runs.error, runs.claimed_at, runs.claim_expires_at, runs.scheduled_at, runs.waiting_event_name, runs.waiting_step_name, runs.waiting_timeout_at, runs.created_at, runs.completed_at,
-    (SELECT t.task_name FROM tasks t WHERE t.id = runs.task_id) AS task_name,
-    (SELECT t.params FROM tasks t WHERE t.id = runs.task_id) AS task_params,
-    (SELECT t.headers FROM tasks t WHERE t.id = runs.task_id) AS task_headers,
-    (SELECT t.retry_strategy FROM tasks t WHERE t.id = runs.task_id) AS task_retry_strategy,
-    (SELECT t.max_attempts FROM tasks t WHERE t.id = runs.task_id) AS task_max_attempts
+    t.task_name AS task_name,
+    t.params AS task_params,
+    t.max_attempts AS task_max_attempts
 `
 
 type ClaimRunsParams struct {
@@ -45,27 +45,28 @@ type ClaimRunsParams struct {
 }
 
 type ClaimRunsRow struct {
-	ID                pgtype.UUID        `json:"id"`
-	TaskID            pgtype.UUID        `json:"task_id"`
-	Attempt           int32              `json:"attempt"`
-	Status            RunStatus          `json:"status"`
-	Result            []byte             `json:"result"`
-	Error             pgtype.Text        `json:"error"`
-	ClaimedAt         pgtype.Timestamptz `json:"claimed_at"`
-	ClaimExpiresAt    pgtype.Timestamptz `json:"claim_expires_at"`
-	ScheduledAt       pgtype.Timestamptz `json:"scheduled_at"`
-	WaitingEventName  pgtype.Text        `json:"waiting_event_name"`
-	WaitingStepName   pgtype.Text        `json:"waiting_step_name"`
-	WaitingTimeoutAt  pgtype.Timestamptz `json:"waiting_timeout_at"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
-	TaskName          string             `json:"task_name"`
-	TaskParams        []byte             `json:"task_params"`
-	TaskHeaders       []byte             `json:"task_headers"`
-	TaskRetryStrategy []byte             `json:"task_retry_strategy"`
-	TaskMaxAttempts   int32              `json:"task_max_attempts"`
+	ID               pgtype.UUID        `json:"id"`
+	TaskID           pgtype.UUID        `json:"task_id"`
+	Attempt          int32              `json:"attempt"`
+	Status           RunStatus          `json:"status"`
+	Result           []byte             `json:"result"`
+	Error            pgtype.Text        `json:"error"`
+	ClaimedAt        pgtype.Timestamptz `json:"claimed_at"`
+	ClaimExpiresAt   pgtype.Timestamptz `json:"claim_expires_at"`
+	ScheduledAt      pgtype.Timestamptz `json:"scheduled_at"`
+	WaitingEventName pgtype.Text        `json:"waiting_event_name"`
+	WaitingStepName  pgtype.Text        `json:"waiting_step_name"`
+	WaitingTimeoutAt pgtype.Timestamptz `json:"waiting_timeout_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	TaskName         string             `json:"task_name"`
+	TaskParams       []byte             `json:"task_params"`
+	TaskMaxAttempts  int32              `json:"task_max_attempts"`
 }
 
+// Claims pending runs of pending tasks. The task's typed JSONB columns are
+// loaded separately (GetTaskOptions), so a row that fails to decode can be
+// told apart from the rest of the batch.
 func (q *Queries) ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error) {
 	rows, err := q.db.Query(ctx, claimRuns, arg.ClaimTimeoutSeconds, arg.QueueID, arg.Limit)
 	if err != nil {
@@ -92,8 +93,6 @@ func (q *Queries) ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRu
 			&i.CompletedAt,
 			&i.TaskName,
 			&i.TaskParams,
-			&i.TaskHeaders,
-			&i.TaskRetryStrategy,
 			&i.TaskMaxAttempts,
 		); err != nil {
 			return nil, err
@@ -165,6 +164,50 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, erro
 		&i.CompletedAt,
 	)
 	return i, err
+}
+
+const expireClaims = `-- name: ExpireClaims :many
+UPDATE runs
+SET status = 'failed', error = 'claim expired', completed_at = now()
+WHERE id IN (
+    SELECT r.id
+    FROM runs r
+    JOIN tasks t ON t.id = r.task_id
+    WHERE t.queue_id = $1
+      AND r.status = 'claimed'
+      AND r.claim_expires_at <= now()
+    FOR UPDATE OF r SKIP LOCKED
+)
+RETURNING id, task_id, attempt
+`
+
+type ExpireClaimsRow struct {
+	ID      pgtype.UUID `json:"id"`
+	TaskID  pgtype.UUID `json:"task_id"`
+	Attempt int32       `json:"attempt"`
+}
+
+// Fails the queue's runs whose claim expired before the worker completed or
+// failed them, so that an expired claim uses up an attempt like a failure
+// does. The caller schedules the next attempt or fails the task.
+func (q *Queries) ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]ExpireClaimsRow, error) {
+	rows, err := q.db.Query(ctx, expireClaims, queueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpireClaimsRow{}
+	for rows.Next() {
+		var i ExpireClaimsRow
+		if err := rows.Scan(&i.ID, &i.TaskID, &i.Attempt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const expireTimedOutWaiters = `-- name: ExpireTimedOutWaiters :many
