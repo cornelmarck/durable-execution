@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -86,7 +87,7 @@ func expireClaims(ctx context.Context, q dbgen.Querier, queueID pgtype.UUID) err
 	}
 	for _, e := range expired {
 		task, err := q.GetTask(ctx, e.TaskID)
-		if db.IsDecodeError(err) {
+		if errors.Is(err, db.ErrUndecodable) {
 			if err := failTask(ctx, q, e.TaskID); err != nil {
 				return err
 			}
@@ -129,7 +130,7 @@ func loadTaskOptions(ctx context.Context, q dbgen.Querier, rows []dbgen.ClaimRun
 		}
 		return opts, nil, nil
 	}
-	if !db.IsDecodeError(err) {
+	if !errors.Is(err, db.ErrUndecodable) {
 		return nil, nil, err
 	}
 
@@ -139,7 +140,7 @@ func loadTaskOptions(ctx context.Context, q dbgen.Querier, rows []dbgen.ClaimRun
 		switch {
 		case err == nil:
 			opts[id] = dbgen.GetTaskOptionsRow{ID: id, Headers: t.Headers, RetryStrategy: t.RetryStrategy}
-		case db.IsDecodeError(err):
+		case errors.Is(err, db.ErrUndecodable):
 			unreadable[id] = err
 		default:
 			return nil, nil, err
@@ -153,7 +154,7 @@ func loadTaskOptions(ctx context.Context, q dbgen.Querier, rows []dbgen.ClaimRun
 func failUnreadableTask(ctx context.Context, q dbgen.Querier, runID, taskID pgtype.UUID, decodeErr error) error {
 	if err := q.FailRun(ctx, dbgen.FailRunParams{
 		ID:    runID,
-		Error: pgtype.Text{String: "task data could not be read: " + decodeErr.Error(), Valid: true},
+		Error: pgtype.Text{String: decodeErr.Error(), Valid: true},
 	}); err != nil {
 		return err
 	}

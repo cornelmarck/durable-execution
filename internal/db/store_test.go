@@ -906,18 +906,29 @@ func TestDecodeErrors(t *testing.T) {
 		VALUES ($1, 'bad', '{"h": 1}', 1, 0, 0) RETURNING id`, q.ID,
 	).Scan(&bad)
 	require.NoError(t, err)
+	missing := pgtype.UUID{Bytes: [16]byte{9}, Valid: true}
 
-	_, err = s.GetTaskOptions(ctx, []pgtype.UUID{good, bad})
-	require.Error(t, err)
-	assert.True(t, IsDecodeError(err), "batched read: %v", err)
+	// The same errors come back outside and inside a transaction.
+	check := func(t *testing.T, qr dbgen.Querier) {
+		_, err := qr.GetTaskOptions(ctx, []pgtype.UUID{good, bad})
+		assert.ErrorIs(t, err, ErrUndecodable, "batched read")
+		assert.Contains(t, err.Error(), "(col: headers)", "keeps the driver's detail")
 
-	_, err = s.GetTask(ctx, bad)
-	assert.True(t, IsDecodeError(err), "single read: %v", err)
+		_, err = qr.GetTask(ctx, bad)
+		assert.ErrorIs(t, err, ErrUndecodable, "single read")
 
-	_, err = s.GetTask(ctx, good)
-	require.NoError(t, err)
+		_, err = qr.GetTask(ctx, good)
+		assert.NoError(t, err)
 
-	assert.False(t, IsDecodeError(ErrNotFound))
-	_, err = s.GetTask(ctx, pgtype.UUID{Bytes: [16]byte{9}, Valid: true})
-	assert.False(t, IsDecodeError(err), "not found is not a decode error")
+		_, err = qr.GetTask(ctx, missing)
+		assert.ErrorIs(t, err, ErrNotFound)
+		assert.NotErrorIs(t, err, ErrUndecodable)
+	}
+	t.Run("store", func(t *testing.T) { check(t, s) })
+	t.Run("transaction", func(t *testing.T) {
+		require.NoError(t, s.ExecTx(ctx, func(qr dbgen.Querier) error {
+			check(t, qr)
+			return nil
+		}))
+	})
 }

@@ -3,15 +3,15 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
+	db "github.com/cornelmarck/durable-execution/internal/db"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 )
 
@@ -111,7 +111,7 @@ func TestClaimTasks_ExpiredClaimOfFinishedTaskIsNotRetried(t *testing.T) {
 }
 
 func TestClaimTasks_UnreadableTaskIsFailed(t *testing.T) {
-	decodeErr := pgx.ScanArgError{ColumnIndex: 1, Err: errors.New("json: cannot unmarshal number")}
+	decodeErr := fmt.Errorf("%w: can't scan into dest[4] (col: headers)", db.ErrUndecodable)
 	good, bad := uid(10), uid(20)
 
 	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
@@ -131,7 +131,7 @@ func TestClaimTasks_UnreadableTaskIsFailed(t *testing.T) {
 	}
 	mock.FailRunFunc = func(ctx context.Context, arg dbgen.FailRunParams) error {
 		assert.Equal(t, uid(21), arg.ID)
-		assert.True(t, strings.HasPrefix(arg.Error.String, "task data could not be read: "), arg.Error.String)
+		assert.Equal(t, decodeErr.Error(), arg.Error.String, "the run records why")
 		return nil
 	}
 	mock.UpdateTaskStatusFunc = func(ctx context.Context, arg dbgen.UpdateTaskStatusParams) error {
