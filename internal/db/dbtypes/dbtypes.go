@@ -1,7 +1,3 @@
-// Package dbtypes defines the Go types of the JSONB columns that have a fixed
-// shape. sqlc uses them in place of []byte for those columns (see the
-// overrides in ../sqlc.yaml), and pgx encodes and decodes them as JSON.
-//
 // The JSON tags are the stored format: changing them breaks existing rows.
 package dbtypes
 
