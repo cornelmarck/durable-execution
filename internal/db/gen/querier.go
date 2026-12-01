@@ -22,6 +22,8 @@ type Querier interface {
 	CreateTask(ctx context.Context, arg CreateTaskParams) (pgtype.UUID, error)
 	CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunParams) (WorkflowRun, error)
 	DeleteQueue(ctx context.Context, id pgtype.UUID) error
+	// Fails runs whose claim expired, so that an expired claim uses up an attempt.
+	ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]ExpireClaimsRow, error)
 	ExpireTimedOutWaiters(ctx context.Context) ([]Run, error)
 	ExtendRunClaim(ctx context.Context, arg ExtendRunClaimParams) error
 	FailRun(ctx context.Context, arg FailRunParams) error

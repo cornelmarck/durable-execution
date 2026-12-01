@@ -300,38 +300,71 @@ func TestRuns(t *testing.T) {
 		assert.Empty(t, claimed)
 	})
 
-	t.Run("claim reclaims expired", func(t *testing.T) {
+	t.Run("claim skips runs of finished tasks", func(t *testing.T) {
 		s := newTestStore(t)
 		ctx := context.Background()
-		q := createTestQueue(t, s, "reclaim-queue")
-		taskID := createTestTask(t, s, q.ID, "reclaim-task")
-		run := createTestRun(t, s, taskID)
+		q := createTestQueue(t, s, "finished-queue")
+		taskID := createTestTask(t, s, q.ID, "finished-task")
+		_ = createTestRun(t, s, taskID)
+		require.NoError(t, s.UpdateTaskStatus(ctx, dbgen.UpdateTaskStatusParams{
+			ID:          taskID,
+			Status:      dbgen.TaskStatusCompleted,
+			CompletedAt: validTimestamptz(time.Now()),
+		}))
 
-		// Claim the run with a very short timeout.
-		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
-			ClaimTimeoutSeconds: 1,
-			QueueID:             q.ID,
-			Limit:                 1,
-		})
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, claimed)
+	})
+
+	t.Run("expire claims fails expired runs only", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "expire-queue")
+		other := createTestQueue(t, s, "expire-other")
+		expiredRun := createTestRun(t, s, createTestTask(t, s, q.ID, "expired"))
+		liveRun := createTestRun(t, s, createTestTask(t, s, q.ID, "live"))
+		otherRun := createTestRun(t, s, createTestTask(t, s, other.ID, "other"))
+		pendingRun := createTestRun(t, s, createTestTask(t, s, q.ID, "pending"))
+
+		for _, queueID := range []pgtype.UUID{q.ID, other.ID} {
+			_, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: queueID, Limit: 2})
+			require.NoError(t, err)
+		}
+		// Expire two of the claims: one in this queue, one in the other.
+		_, err := testPool.Exec(ctx,
+			"UPDATE runs SET claim_expires_at = now() - interval '1 second' WHERE id = ANY($1)",
+			[]pgtype.UUID{expiredRun.ID, otherRun.ID})
+		require.NoError(t, err)
+
+		expired, err := s.ExpireClaims(ctx, q.ID)
+		require.NoError(t, err)
+		require.Len(t, expired, 1)
+		assert.Equal(t, expiredRun.ID, expired[0].ID)
+		assert.Equal(t, expiredRun.TaskID, expired[0].TaskID)
+		assert.Equal(t, int32(1), expired[0].Attempt)
+
+		got, err := s.GetRun(ctx, expiredRun.ID)
+		require.NoError(t, err)
+		assert.Equal(t, dbgen.RunStatusFailed, got.Status)
+		assert.Equal(t, "claim expired", got.Error.String)
+		assert.True(t, got.CompletedAt.Valid)
+
+		for id, want := range map[pgtype.UUID]dbgen.RunStatus{
+			liveRun.ID:    dbgen.RunStatusClaimed, // claim not expired
+			otherRun.ID:   dbgen.RunStatusClaimed, // other queue
+			pendingRun.ID: dbgen.RunStatusPending, // never claimed (limit 2)
+		} {
+			r, err := s.GetRun(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, want, r.Status)
+		}
+
+		// An expired run is no longer claimable.
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, claimed, 1)
-		assert.Equal(t, run.ID, claimed[0].ID)
-
-		// Manually expire the claim by setting claim_expires_at to the past.
-		_, err = testPool.Exec(ctx,
-			"UPDATE runs SET claim_expires_at = now() - interval '1 second' WHERE id = $1",
-			run.ID)
-		require.NoError(t, err)
-
-		// Reclaim should pick it up.
-		reclaimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{
-			ClaimTimeoutSeconds: 60,
-			QueueID:             q.ID,
-			Limit:                 10,
-		})
-		require.NoError(t, err)
-		require.Len(t, reclaimed, 1)
-		assert.Equal(t, run.ID, reclaimed[0].ID)
+		assert.Equal(t, pendingRun.ID, claimed[0].ID)
 	})
 
 	t.Run("complete run", func(t *testing.T) {

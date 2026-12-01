@@ -3,6 +3,21 @@ INSERT INTO runs (task_id, attempt, scheduled_at)
 VALUES ($1, $2, $3)
 RETURNING *;
 
+-- name: ExpireClaims :many
+-- Fails runs whose claim expired, so that an expired claim uses up an attempt.
+UPDATE runs
+SET status = 'failed', error = 'claim expired', completed_at = now()
+WHERE id IN (
+    SELECT r.id
+    FROM runs r
+    JOIN tasks t ON t.id = r.task_id
+    WHERE t.queue_id = @queue_id
+      AND r.status = 'claimed'
+      AND r.claim_expires_at <= now()
+    FOR UPDATE OF r SKIP LOCKED
+)
+RETURNING id, task_id, attempt;
+
 -- name: ClaimRuns :many
 UPDATE runs
 SET status = 'claimed',
@@ -13,10 +28,8 @@ WHERE id IN (
     FROM runs r
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = @queue_id
-      AND (
-          r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
-      )
+      AND t.status = 'pending'
+      AND r.status = 'pending'
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
     FOR UPDATE OF r SKIP LOCKED

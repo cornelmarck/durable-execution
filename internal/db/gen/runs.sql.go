@@ -21,10 +21,8 @@ WHERE id IN (
     FROM runs r
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = $2
-      AND (
-          r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
-      )
+      AND t.status = 'pending'
+      AND r.status = 'pending'
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
     FOR UPDATE OF r SKIP LOCKED
@@ -165,6 +163,48 @@ func (q *Queries) CreateRun(ctx context.Context, arg CreateRunParams) (Run, erro
 		&i.CompletedAt,
 	)
 	return i, err
+}
+
+const expireClaims = `-- name: ExpireClaims :many
+UPDATE runs
+SET status = 'failed', error = 'claim expired', completed_at = now()
+WHERE id IN (
+    SELECT r.id
+    FROM runs r
+    JOIN tasks t ON t.id = r.task_id
+    WHERE t.queue_id = $1
+      AND r.status = 'claimed'
+      AND r.claim_expires_at <= now()
+    FOR UPDATE OF r SKIP LOCKED
+)
+RETURNING id, task_id, attempt
+`
+
+type ExpireClaimsRow struct {
+	ID      pgtype.UUID `json:"id"`
+	TaskID  pgtype.UUID `json:"task_id"`
+	Attempt int32       `json:"attempt"`
+}
+
+// Fails runs whose claim expired, so that an expired claim uses up an attempt.
+func (q *Queries) ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]ExpireClaimsRow, error) {
+	rows, err := q.db.Query(ctx, expireClaims, queueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpireClaimsRow{}
+	for rows.Next() {
+		var i ExpireClaimsRow
+		if err := rows.Scan(&i.ID, &i.TaskID, &i.Attempt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const expireTimedOutWaiters = `-- name: ExpireTimedOutWaiters :many

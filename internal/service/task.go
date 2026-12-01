@@ -120,7 +120,7 @@ func (s *Service) ClaimTasks(ctx context.Context, queueName string, req apiv1.Cl
 		ClaimTimeoutSeconds: req.ClaimTimeout,
 	}
 
-	rows, err := s.store.ClaimRuns(ctx, claimParams)
+	rows, err := s.claimRuns(ctx, claimParams)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (s *Service) ClaimTasks(ctx context.Context, queueName string, req apiv1.Cl
 			// notifications that arrive between the claim and the wait.
 			sig := s.notifier.Signal(queueName)
 
-			rows, err = s.store.ClaimRuns(ctx, claimParams)
+			rows, err = s.claimRuns(ctx, claimParams)
 			if err != nil {
 				return nil, err
 			}
@@ -186,6 +186,18 @@ func (s *Service) ClaimTasks(ctx context.Context, queueName string, req apiv1.Cl
 	}
 
 	return &apiv1.ClaimTasksResponse{Tasks: tasks}, nil
+}
+
+// claimRuns fails the queue's expired claims, then claims runs. Expiry
+// commits first so that a retry it schedules without delay is claimable:
+// ClaimRuns compares scheduled_at with now(), the start of its transaction.
+func (s *Service) claimRuns(ctx context.Context, params dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+	if err := s.store.ExecTx(ctx, func(q dbgen.Querier) error {
+		return expireClaims(ctx, q, params.QueueID)
+	}); err != nil {
+		return nil, fmt.Errorf("expire claims: %w", err)
+	}
+	return s.store.ClaimRuns(ctx, params)
 }
 
 func (s *Service) ListTasks(ctx context.Context, queueName, status, taskName, cursor *string, limit int32) (*apiv1.ListTasksResponse, error) {
