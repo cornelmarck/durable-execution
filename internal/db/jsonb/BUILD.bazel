@@ -1,0 +1,8 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "jsonb",
+    srcs = ["jsonb.go"],
+    importpath = "github.com/cornelmarck/durable-execution/internal/db/jsonb",
+    visibility = ["//:__subpackages__"],
+)

@@ -12,17 +12,16 @@ sql:
         emit_empty_slices: true
         emit_interface: true
         # JSONB columns with a fixed shape get typed fields instead of []byte.
+        # A Go type other than a basic type must use the object form.
         overrides:
           - column: "tasks.retry_strategy"
             go_type:
-              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+              import: "github.com/cornelmarck/durable-execution/internal/db/jsonb"
               type: "RetryStrategy"
               pointer: true
           - column: "tasks.headers"
             go_type:
-              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
-              type: "StringMap"
+              type: "map[string]string"
           - column: "workflow_runs.tags"
             go_type:
-              import: "github.com/cornelmarck/durable-execution/internal/db/dbtypes"
-              type: "StringMap"
+              type: "map[string]string"

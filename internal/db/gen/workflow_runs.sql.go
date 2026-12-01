@@ -8,7 +8,6 @@ package dbgen
 import (
 	"context"
 
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -23,7 +22,7 @@ type CreateWorkflowRunParams struct {
 	WorkflowVersion pgtype.Text       `json:"workflow_version"`
 	Inputs          []byte            `json:"inputs"`
 	CreatedBy       pgtype.Text       `json:"created_by"`
-	Tags            dbtypes.StringMap `json:"tags"`
+	Tags            map[string]string `json:"tags"`
 }
 
 func (q *Queries) CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunParams) (WorkflowRun, error) {

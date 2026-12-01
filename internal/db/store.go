@@ -116,8 +116,6 @@ func (q queries) CreateQueue(ctx context.Context, arg dbgen.CreateQueueParams) (
 	return r, err
 }
 
-// translate maps driver errors from reads to ErrNotFound and ErrUndecodable.
-// A decode error keeps the driver's message, which names the column.
 func translate(err error) error {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

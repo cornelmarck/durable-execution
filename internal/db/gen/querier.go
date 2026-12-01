@@ -11,9 +11,7 @@ import (
 )
 
 type Querier interface {
-	// Claims pending runs of pending tasks. The task's typed JSONB columns are
-	// loaded separately (GetTaskOptions), so a row that fails to decode can be
-	// told apart from the rest of the batch.
+	// Claims pending runs of pending tasks.
 	ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error)
 	CleanupCompletedRuns(ctx context.Context, ttlSeconds int32) error
 	CleanupEvents(ctx context.Context, ttlSeconds int32) error

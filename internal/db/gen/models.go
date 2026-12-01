@@ -8,7 +8,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -189,19 +189,19 @@ type Run struct {
 }
 
 type Task struct {
-	ID               pgtype.UUID            `json:"id"`
-	QueueID          pgtype.UUID            `json:"queue_id"`
-	TaskName         string                 `json:"task_name"`
-	Params           []byte                 `json:"params"`
-	Headers          dbtypes.StringMap      `json:"headers"`
-	RetryStrategy    *dbtypes.RetryStrategy `json:"retry_strategy"`
-	MaxAttempts      int32                  `json:"max_attempts"`
-	StartTimeout     int32                  `json:"start_timeout"`
-	ExecutionTimeout int32                  `json:"execution_timeout"`
-	WorkflowRunID    pgtype.UUID            `json:"workflow_run_id"`
-	Status           TaskStatus             `json:"status"`
-	CreatedAt        pgtype.Timestamptz     `json:"created_at"`
-	CompletedAt      pgtype.Timestamptz     `json:"completed_at"`
+	ID               pgtype.UUID          `json:"id"`
+	QueueID          pgtype.UUID          `json:"queue_id"`
+	TaskName         string               `json:"task_name"`
+	Params           []byte               `json:"params"`
+	Headers          map[string]string    `json:"headers"`
+	RetryStrategy    *jsonb.RetryStrategy `json:"retry_strategy"`
+	MaxAttempts      int32                `json:"max_attempts"`
+	StartTimeout     int32                `json:"start_timeout"`
+	ExecutionTimeout int32                `json:"execution_timeout"`
+	WorkflowRunID    pgtype.UUID          `json:"workflow_run_id"`
+	Status           TaskStatus           `json:"status"`
+	CreatedAt        pgtype.Timestamptz   `json:"created_at"`
+	CompletedAt      pgtype.Timestamptz   `json:"completed_at"`
 }
 
 type WorkflowRun struct {
@@ -212,7 +212,7 @@ type WorkflowRun struct {
 	Inputs          []byte             `json:"inputs"`
 	Result          []byte             `json:"result"`
 	CreatedBy       pgtype.Text        `json:"created_by"`
-	Tags            dbtypes.StringMap  `json:"tags"`
+	Tags            map[string]string  `json:"tags"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	StartedAt       pgtype.Timestamptz `json:"started_at"`
 	CompletedAt     pgtype.Timestamptz `json:"completed_at"`

@@ -11,8 +11,8 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 )
 
 const (
@@ -65,7 +65,7 @@ func (s *Service) CreateTask(ctx context.Context, queueName string, req apiv1.Cr
 			QueueID:          queue.ID,
 			TaskName:         req.TaskName,
 			Params:           params,
-			Headers:          dbtypes.StringMap(req.Headers),
+			Headers:          req.Headers,
 			RetryStrategy:    retryStrategyToDB(req.RetryStrategy),
 			MaxAttempts:      maxAttempts,
 			StartTimeout:     startTimeout,
@@ -146,11 +146,11 @@ func (s *Service) ClaimTasks(ctx context.Context, queueName string, req apiv1.Cl
 
 // retryStrategyToDB converts an API retry strategy to its stored form. The
 // fields are the same; only the package differs.
-func retryStrategyToDB(rs *apiv1.RetryStrategy) *dbtypes.RetryStrategy {
+func retryStrategyToDB(rs *apiv1.RetryStrategy) *jsonb.RetryStrategy {
 	if rs == nil {
 		return nil
 	}
-	return &dbtypes.RetryStrategy{
+	return &jsonb.RetryStrategy{
 		Kind:        string(rs.Kind),
 		BaseSeconds: rs.BaseSeconds,
 		Factor:      rs.Factor,
@@ -158,7 +158,7 @@ func retryStrategyToDB(rs *apiv1.RetryStrategy) *dbtypes.RetryStrategy {
 	}
 }
 
-func retryStrategyFromDB(rs *dbtypes.RetryStrategy) *apiv1.RetryStrategy {
+func retryStrategyFromDB(rs *jsonb.RetryStrategy) *apiv1.RetryStrategy {
 	if rs == nil {
 		return nil
 	}

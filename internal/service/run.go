@@ -11,8 +11,8 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 )
 
 const (
@@ -195,7 +195,7 @@ func (s *Service) ScheduleRun(ctx context.Context, runID string, req apiv1.Sched
 	}, nil
 }
 
-func retryDelay(rs *dbtypes.RetryStrategy, attempt int32) time.Duration {
+func retryDelay(rs *jsonb.RetryStrategy, attempt int32) time.Duration {
 	if rs == nil {
 		return defaultRetryDelay
 	}

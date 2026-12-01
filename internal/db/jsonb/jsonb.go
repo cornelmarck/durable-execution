@@ -1,5 +1,5 @@
 // The JSON tags are the stored format: changing them breaks existing rows.
-package dbtypes
+package jsonb
 
 // RetryStrategy is the format of tasks.retry_strategy.
 type RetryStrategy struct {
@@ -8,6 +8,3 @@ type RetryStrategy struct {
 	Factor      *float64 `json:"factor,omitempty"`
 	MaxSeconds  *float64 `json:"max_seconds,omitempty"`
 }
-
-// StringMap is the format of tasks.headers and workflow_runs.tags.
-type StringMap map[string]string

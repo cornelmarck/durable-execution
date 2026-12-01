@@ -13,8 +13,8 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 )
 
 // fakeNotifier implements RunNotifier for tests using the broadcast-via-close pattern.
@@ -94,8 +94,8 @@ func TestClaimTasks_TaskOptions(t *testing.T) {
 		assert.Equal(t, []pgtype.UUID{taskID}, ids)
 		return []dbgen.GetTaskOptionsRow{{
 			ID:            taskID,
-			Headers:       dbtypes.StringMap{"X-Custom": "value"},
-			RetryStrategy: &dbtypes.RetryStrategy{Kind: "fixed", BaseSeconds: 5},
+			Headers:       map[string]string{"X-Custom": "value"},
+			RetryStrategy: &jsonb.RetryStrategy{Kind: "fixed", BaseSeconds: 5},
 		}}, nil
 	}
 

@@ -8,7 +8,7 @@ package dbgen
 import (
 	"context"
 
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -22,15 +22,15 @@ RETURNING id
 `
 
 type CreateTaskParams struct {
-	QueueID          pgtype.UUID            `json:"queue_id"`
-	TaskName         string                 `json:"task_name"`
-	Params           []byte                 `json:"params"`
-	Headers          dbtypes.StringMap      `json:"headers"`
-	RetryStrategy    *dbtypes.RetryStrategy `json:"retry_strategy"`
-	MaxAttempts      int32                  `json:"max_attempts"`
-	StartTimeout     int32                  `json:"start_timeout"`
-	ExecutionTimeout int32                  `json:"execution_timeout"`
-	WorkflowRunID    pgtype.UUID            `json:"workflow_run_id"`
+	QueueID          pgtype.UUID          `json:"queue_id"`
+	TaskName         string               `json:"task_name"`
+	Params           []byte               `json:"params"`
+	Headers          map[string]string    `json:"headers"`
+	RetryStrategy    *jsonb.RetryStrategy `json:"retry_strategy"`
+	MaxAttempts      int32                `json:"max_attempts"`
+	StartTimeout     int32                `json:"start_timeout"`
+	ExecutionTimeout int32                `json:"execution_timeout"`
+	WorkflowRunID    pgtype.UUID          `json:"workflow_run_id"`
 }
 
 func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (pgtype.UUID, error) {
@@ -80,9 +80,9 @@ SELECT id, headers, retry_strategy FROM tasks WHERE id = ANY($1::uuid[])
 `
 
 type GetTaskOptionsRow struct {
-	ID            pgtype.UUID            `json:"id"`
-	Headers       dbtypes.StringMap      `json:"headers"`
-	RetryStrategy *dbtypes.RetryStrategy `json:"retry_strategy"`
+	ID            pgtype.UUID          `json:"id"`
+	Headers       map[string]string    `json:"headers"`
+	RetryStrategy *jsonb.RetryStrategy `json:"retry_strategy"`
 }
 
 // The typed JSONB columns of several tasks, for handing claimed runs to

@@ -8,7 +8,6 @@ import (
 
 	apiv1 "github.com/cornelmarck/durable-execution/api/v1"
 	db "github.com/cornelmarck/durable-execution/internal/db"
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 )
 
@@ -20,7 +19,7 @@ func (s *Service) CreateWorkflowRun(ctx context.Context, req apiv1.CreateWorkflo
 		WorkflowVersion: toText(req.WorkflowVersion),
 		Inputs:          inputs,
 		CreatedBy:       toText(req.CreatedBy),
-		Tags:            dbtypes.StringMap(req.Tags),
+		Tags:            req.Tags,
 	})
 	if err != nil {
 		return nil, err

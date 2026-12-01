@@ -21,9 +21,7 @@ WHERE id IN (
 RETURNING id, task_id, attempt;
 
 -- name: ClaimRuns :many
--- Claims pending runs of pending tasks. The task's typed JSONB columns are
--- loaded separately (GetTaskOptions), so a row that fails to decode can be
--- told apart from the rest of the batch.
+-- Claims pending runs of pending tasks.
 UPDATE runs
 SET status = 'claimed',
     claimed_at = now(),
@@ -31,8 +29,6 @@ SET status = 'claimed',
 FROM tasks t
 WHERE t.id = runs.task_id
   AND runs.id IN (
-    -- Locks the runs to claim; SKIP LOCKED lets concurrent claimers take
-    -- different runs instead of blocking on each other.
     SELECT r.id
     FROM runs r
     JOIN tasks qt ON qt.id = r.task_id

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cornelmarck/durable-execution/internal/db/dbtypes"
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 	dbgen "github.com/cornelmarck/durable-execution/internal/db/gen"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -186,7 +186,7 @@ func TestTasks(t *testing.T) {
 		q := createTestQueue(t, s, "task-queue")
 
 		params := []byte(`{"input":"hello"}`)
-		headers := dbtypes.StringMap{"x-trace": "abc"}
+		headers := map[string]string{"x-trace": "abc"}
 
 		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{
 			QueueID:          q.ID,
@@ -206,7 +206,7 @@ func TestTasks(t *testing.T) {
 		assert.Equal(t, q.ID, task.QueueID)
 		assert.Equal(t, "my-task", task.TaskName)
 		assert.JSONEq(t, `{"input":"hello"}`, string(task.Params))
-		assert.Equal(t, dbtypes.StringMap{"x-trace": "abc"}, task.Headers)
+		assert.Equal(t, map[string]string{"x-trace": "abc"}, task.Headers)
 		assert.Equal(t, int32(5), task.MaxAttempts)
 		assert.Equal(t, dbgen.TaskStatusPending, task.Status)
 	})
@@ -288,8 +288,8 @@ func TestRuns(t *testing.T) {
 			QueueID:       q.ID,
 			TaskName:      "cols-task",
 			Params:        []byte(`{"p":1}`),
-			Headers:       dbtypes.StringMap{"h": "v"},
-			RetryStrategy: &dbtypes.RetryStrategy{Kind: "fixed", BaseSeconds: 5},
+			Headers:       map[string]string{"h": "v"},
+			RetryStrategy: &jsonb.RetryStrategy{Kind: "fixed", BaseSeconds: 5},
 			MaxAttempts:   4,
 		})
 		require.NoError(t, err)
@@ -313,8 +313,8 @@ func TestRuns(t *testing.T) {
 		opts, err := s.GetTaskOptions(ctx, []pgtype.UUID{c.TaskID})
 		require.NoError(t, err)
 		require.Len(t, opts, 1)
-		assert.Equal(t, dbtypes.StringMap{"h": "v"}, opts[0].Headers)
-		assert.Equal(t, &dbtypes.RetryStrategy{Kind: "fixed", BaseSeconds: 5}, opts[0].RetryStrategy)
+		assert.Equal(t, map[string]string{"h": "v"}, opts[0].Headers)
+		assert.Equal(t, &jsonb.RetryStrategy{Kind: "fixed", BaseSeconds: 5}, opts[0].RetryStrategy)
 	})
 
 	t.Run("claim skips runs of finished tasks", func(t *testing.T) {
@@ -666,7 +666,7 @@ func TestWorkflowRuns(t *testing.T) {
 		ctx := context.Background()
 
 		inputs, _ := json.Marshal(map[string]string{"foo": "bar"})
-		tags := dbtypes.StringMap{"team": "orders"}
+		tags := map[string]string{"team": "orders"}
 
 		wr, err := s.CreateWorkflowRun(ctx, dbgen.CreateWorkflowRunParams{
 			WorkflowName:    "order-flow",
@@ -819,8 +819,8 @@ func TestJSONColumns(t *testing.T) {
 		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{
 			QueueID:  q.ID,
 			TaskName: "json-task",
-			Headers:  dbtypes.StringMap{"h": "v"},
-			RetryStrategy: &dbtypes.RetryStrategy{
+			Headers:  map[string]string{"h": "v"},
+			RetryStrategy: &jsonb.RetryStrategy{
 				Kind: "exponential", BaseSeconds: 1.5, Factor: &factor, MaxSeconds: &maxSeconds,
 			},
 			MaxAttempts: 1,
@@ -851,8 +851,8 @@ func TestJSONColumns(t *testing.T) {
 
 		task, err := s.GetTask(ctx, taskID)
 		require.NoError(t, err)
-		assert.Equal(t, dbtypes.StringMap{"h": "v"}, task.Headers)
-		assert.Equal(t, &dbtypes.RetryStrategy{
+		assert.Equal(t, map[string]string{"h": "v"}, task.Headers)
+		assert.Equal(t, &jsonb.RetryStrategy{
 			Kind: "exponential", BaseSeconds: 1.5, Factor: &factor, MaxSeconds: &maxSeconds,
 		}, task.RetryStrategy)
 	})
