@@ -12,8 +12,29 @@ import (
 )
 
 const claimRuns = `-- name: ClaimRuns :many
+WITH exhausted AS (
+    UPDATE runs
+    SET status = 'failed', error = 'claim expired', completed_at = now()
+    WHERE id IN (
+        SELECT r.id
+        FROM runs r
+        JOIN tasks t ON t.id = r.task_id
+        WHERE t.queue_id = $2
+          AND r.status = 'claimed'
+          AND r.claim_expires_at <= now()
+          AND r.attempt >= t.max_attempts
+        FOR UPDATE OF r SKIP LOCKED
+    )
+    RETURNING task_id
+), failed_tasks AS (
+    UPDATE tasks
+    SET status = 'failed', completed_at = now()
+    WHERE id IN (SELECT task_id FROM exhausted)
+      AND status = 'pending'
+)
 UPDATE runs
 SET status = 'claimed',
+    attempt = CASE WHEN runs.status = 'claimed' THEN runs.attempt + 1 ELSE runs.attempt END,
     claimed_at = now(),
     claim_expires_at = now() + make_interval(secs => $1::int)
 WHERE id IN (
@@ -21,9 +42,10 @@ WHERE id IN (
     FROM runs r
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = $2
+      AND t.status = 'pending'
       AND (
           r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
+          OR (r.status = 'claimed' AND r.claim_expires_at <= now() AND r.attempt < t.max_attempts)
       )
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
@@ -66,6 +88,8 @@ type ClaimRunsRow struct {
 	TaskMaxAttempts   int32              `json:"task_max_attempts"`
 }
 
+// Each claim is an attempt: reclaiming an expired claim increments the run's
+// attempt, and an expired claim on the last attempt fails the run and its task.
 func (q *Queries) ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error) {
 	rows, err := q.db.Query(ctx, claimRuns, arg.ClaimTimeoutSeconds, arg.QueueID, arg.Limit)
 	if err != nil {

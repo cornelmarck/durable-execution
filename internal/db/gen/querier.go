@@ -11,6 +11,8 @@ import (
 )
 
 type Querier interface {
+	// Each claim is an attempt: reclaiming an expired claim increments the run's
+	// attempt, and an expired claim on the last attempt fails the run and its task.
 	ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error)
 	CleanupCompletedRuns(ctx context.Context, ttlSeconds int32) error
 	CleanupEvents(ctx context.Context, ttlSeconds int32) error
