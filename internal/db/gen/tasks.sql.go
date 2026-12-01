@@ -8,6 +8,7 @@ package dbgen
 import (
 	"context"
 
+	"github.com/cornelmarck/durable-execution/internal/db/jsonb"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -21,15 +22,15 @@ RETURNING id
 `
 
 type CreateTaskParams struct {
-	QueueID          pgtype.UUID `json:"queue_id"`
-	TaskName         string      `json:"task_name"`
-	Params           []byte      `json:"params"`
-	Headers          []byte      `json:"headers"`
-	RetryStrategy    []byte      `json:"retry_strategy"`
-	MaxAttempts      int32       `json:"max_attempts"`
-	StartTimeout     int32       `json:"start_timeout"`
-	ExecutionTimeout int32       `json:"execution_timeout"`
-	WorkflowRunID    pgtype.UUID `json:"workflow_run_id"`
+	QueueID          pgtype.UUID          `json:"queue_id"`
+	TaskName         string               `json:"task_name"`
+	Params           []byte               `json:"params"`
+	Headers          map[string]string    `json:"headers"`
+	RetryStrategy    *jsonb.RetryStrategy `json:"retry_strategy"`
+	MaxAttempts      int32                `json:"max_attempts"`
+	StartTimeout     int32                `json:"start_timeout"`
+	ExecutionTimeout int32                `json:"execution_timeout"`
+	WorkflowRunID    pgtype.UUID          `json:"workflow_run_id"`
 }
 
 func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (pgtype.UUID, error) {
@@ -72,6 +73,38 @@ func (q *Queries) GetTask(ctx context.Context, id pgtype.UUID) (Task, error) {
 		&i.CompletedAt,
 	)
 	return i, err
+}
+
+const getTaskOptions = `-- name: GetTaskOptions :many
+SELECT id, headers, retry_strategy FROM tasks WHERE id = ANY($1::uuid[])
+`
+
+type GetTaskOptionsRow struct {
+	ID            pgtype.UUID          `json:"id"`
+	Headers       map[string]string    `json:"headers"`
+	RetryStrategy *jsonb.RetryStrategy `json:"retry_strategy"`
+}
+
+// The typed JSONB columns of several tasks, for handing claimed runs to
+// workers.
+func (q *Queries) GetTaskOptions(ctx context.Context, ids []pgtype.UUID) ([]GetTaskOptionsRow, error) {
+	rows, err := q.db.Query(ctx, getTaskOptions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetTaskOptionsRow{}
+	for rows.Next() {
+		var i GetTaskOptionsRow
+		if err := rows.Scan(&i.ID, &i.Headers, &i.RetryStrategy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTasks = `-- name: ListTasks :many

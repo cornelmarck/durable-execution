@@ -37,6 +37,7 @@ go_test(
     tags = ["requires-docker"],
     deps = [
         "//internal/db/gen",
+        "//internal/db/jsonb",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_jackc_pgx_v5//stdlib",

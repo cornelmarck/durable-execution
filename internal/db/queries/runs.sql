@@ -3,31 +3,47 @@ INSERT INTO runs (task_id, attempt, scheduled_at)
 VALUES ($1, $2, $3)
 RETURNING *;
 
--- name: ClaimRuns :many
+-- name: ExpireClaims :many
+-- Fails the queue's runs whose claim expired before the worker completed or
+-- failed them, so that an expired claim uses up an attempt like a failure
+-- does. The caller schedules the next attempt or fails the task.
 UPDATE runs
-SET status = 'claimed',
-    claimed_at = now(),
-    claim_expires_at = now() + make_interval(secs => @claim_timeout_seconds::int)
+SET status = 'failed', error = 'claim expired', completed_at = now()
 WHERE id IN (
     SELECT r.id
     FROM runs r
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = @queue_id
-      AND (
-          r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
-      )
+      AND r.status = 'claimed'
+      AND r.claim_expires_at <= now()
+    FOR UPDATE OF r SKIP LOCKED
+)
+RETURNING id, task_id, attempt;
+
+-- name: ClaimRuns :many
+-- Claims pending runs of pending tasks.
+UPDATE runs
+SET status = 'claimed',
+    claimed_at = now(),
+    claim_expires_at = now() + make_interval(secs => @claim_timeout_seconds::int)
+FROM tasks t
+WHERE t.id = runs.task_id
+  AND runs.id IN (
+    SELECT r.id
+    FROM runs r
+    JOIN tasks qt ON qt.id = r.task_id
+    WHERE qt.queue_id = @queue_id
+      AND qt.status = 'pending'
+      AND r.status = 'pending'
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
     FOR UPDATE OF r SKIP LOCKED
     LIMIT sqlc.arg('limit')
-)
+  )
 RETURNING runs.*,
-    (SELECT t.task_name FROM tasks t WHERE t.id = runs.task_id) AS task_name,
-    (SELECT t.params FROM tasks t WHERE t.id = runs.task_id) AS task_params,
-    (SELECT t.headers FROM tasks t WHERE t.id = runs.task_id) AS task_headers,
-    (SELECT t.retry_strategy FROM tasks t WHERE t.id = runs.task_id) AS task_retry_strategy,
-    (SELECT t.max_attempts FROM tasks t WHERE t.id = runs.task_id) AS task_max_attempts;
+    t.task_name AS task_name,
+    t.params AS task_params,
+    t.max_attempts AS task_max_attempts;
 
 -- name: CompleteRun :exec
 UPDATE runs

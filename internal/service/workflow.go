@@ -13,14 +13,13 @@ import (
 
 func (s *Service) CreateWorkflowRun(ctx context.Context, req apiv1.CreateWorkflowRunRequest) (*apiv1.CreateWorkflowRunResponse, error) {
 	inputs, _ := json.Marshal(req.Inputs)
-	tags, _ := json.Marshal(req.Tags)
 
 	wfr, err := s.store.CreateWorkflowRun(ctx, dbgen.CreateWorkflowRunParams{
 		WorkflowName:    req.WorkflowName,
 		WorkflowVersion: toText(req.WorkflowVersion),
 		Inputs:          inputs,
 		CreatedBy:       toText(req.CreatedBy),
-		Tags:            tags,
+		Tags:            req.Tags,
 	})
 	if err != nil {
 		return nil, err
