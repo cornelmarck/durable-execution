@@ -83,20 +83,26 @@ func TestClaimTasks_UnmarshalHeaders(t *testing.T) {
 	retryStrategy := apiv1.RetryStrategy{Kind: apiv1.RetryFixed, BaseSeconds: 5}
 	retryJSON, _ := json.Marshal(retryStrategy)
 
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		return []dbgen.ClaimRunsRow{
-			{
-				ID:                pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
-				TaskID:            pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
-				Attempt:           1,
-				TaskName:          "my-task",
-				TaskParams:        []byte(`{"key":"val"}`),
-				TaskHeaders:       headersJSON,
-				TaskRetryStrategy: retryJSON,
-				TaskMaxAttempts:   3,
-			},
-		}, nil
-	})
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			return []dbgen.ClaimRunsRow{
+				{
+					ID:                pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
+					TaskID:            pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
+					Attempt:           1,
+					TaskName:          "my-task",
+					TaskParams:        []byte(`{"key":"val"}`),
+					TaskHeaders:       headersJSON,
+					TaskRetryStrategy: retryJSON,
+					TaskMaxAttempts:   3,
+				},
+			}, nil
+		},
+	}
 
 	svc := New(mock)
 	resp, err := svc.ClaimTasks(context.Background(), "test-queue", apiv1.ClaimTasksRequest{Limit: 10, ClaimTimeout: 30})
@@ -112,18 +118,24 @@ func TestClaimTasks_UnmarshalHeaders(t *testing.T) {
 }
 
 func TestClaimTasks_NilRetryStrategy(t *testing.T) {
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		return []dbgen.ClaimRunsRow{
-			{
-				ID:                pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
-				TaskID:            pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
-				Attempt:           1,
-				TaskName:          "my-task",
-				TaskRetryStrategy: nil,
-				TaskMaxAttempts:   1,
-			},
-		}, nil
-	})
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			return []dbgen.ClaimRunsRow{
+				{
+					ID:                pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
+					TaskID:            pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
+					Attempt:           1,
+					TaskName:          "my-task",
+					TaskRetryStrategy: nil,
+					TaskMaxAttempts:   1,
+				},
+			}, nil
+		},
+	}
 
 	svc := New(mock)
 	resp, err := svc.ClaimTasks(context.Background(), "test-queue", apiv1.ClaimTasksRequest{Limit: 1, ClaimTimeout: 30})
@@ -133,6 +145,7 @@ func TestClaimTasks_NilRetryStrategy(t *testing.T) {
 }
 
 func TestClaimTasks_LongPoll_NotifyWakes(t *testing.T) {
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
 	row := dbgen.ClaimRunsRow{
 		ID:              pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
 		TaskID:          pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
@@ -142,13 +155,18 @@ func TestClaimTasks_LongPoll_NotifyWakes(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		// Return empty on first two calls, then return a task.
-		if calls.Add(1) <= 2 {
-			return nil, nil
-		}
-		return []dbgen.ClaimRunsRow{row}, nil
-	})
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			// Return empty on first two calls, then return a task.
+			if calls.Add(1) <= 2 {
+				return nil, nil
+			}
+			return []dbgen.ClaimRunsRow{row}, nil
+		},
+	}
 
 	notifier := newFakeNotifier()
 	svc := New(mock, WithNotifier(notifier))
@@ -183,9 +201,15 @@ func TestClaimTasks_LongPoll_NotifyWakes(t *testing.T) {
 }
 
 func TestClaimTasks_LongPoll_Timeout(t *testing.T) {
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		return nil, nil
-	})
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			return nil, nil
+		},
+	}
 
 	notifier := newFakeNotifier()
 	svc := New(mock, WithNotifier(notifier))
@@ -203,9 +227,15 @@ func TestClaimTasks_LongPoll_Timeout(t *testing.T) {
 }
 
 func TestClaimTasks_LongPoll_ContextCancel(t *testing.T) {
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		return nil, nil
-	})
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			return nil, nil
+		},
+	}
 
 	notifier := newFakeNotifier()
 	svc := New(mock, WithNotifier(notifier))
@@ -236,9 +266,15 @@ func TestClaimTasks_LongPoll_ContextCancel(t *testing.T) {
 
 func TestClaimTasks_LongPoll_NoNotifier(t *testing.T) {
 	// Without a notifier, wait_timeout_seconds is ignored.
-	mock := newClaimMock(func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-		return nil, nil
-	})
+	queueID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+	mock := &StoreMock{
+		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
+			return dbgen.Queue{ID: queueID}, nil
+		},
+		ClaimRunsFunc: func(ctx context.Context, arg dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
+			return nil, nil
+		},
+	}
 
 	svc := New(mock) // no notifier
 	timeout := int32(5)
@@ -251,86 +287,4 @@ func TestClaimTasks_LongPoll_NoNotifier(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, resp.Tasks)
 	assert.Less(t, elapsed, 100*time.Millisecond, "should return immediately without notifier")
-}
-
-var claimQueueID = pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
-
-// newClaimMock returns a store for ClaimTasks tests whose claims go through
-// claim and that has no expired claims unless a test sets ExpireClaimsFunc.
-func newClaimMock(claim func(context.Context, dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error)) *StoreMock {
-	m := &StoreMock{
-		GetQueueByNameFunc: func(ctx context.Context, name string) (dbgen.Queue, error) {
-			return dbgen.Queue{ID: claimQueueID}, nil
-		},
-		ExpireClaimsFunc: func(ctx context.Context, queueID pgtype.UUID) ([]dbgen.ExpireClaimsRow, error) {
-			return nil, nil
-		},
-		ClaimRunsFunc: claim,
-	}
-	m.ExecTxFunc = func(ctx context.Context, fn func(dbgen.Querier) error) error {
-		return fn(m)
-	}
-	return m
-}
-
-func noRuns(context.Context, dbgen.ClaimRunsParams) ([]dbgen.ClaimRunsRow, error) {
-	return nil, nil
-}
-
-func expiredClaim(attempt int32) func(context.Context, pgtype.UUID) ([]dbgen.ExpireClaimsRow, error) {
-	return func(ctx context.Context, queueID pgtype.UUID) ([]dbgen.ExpireClaimsRow, error) {
-		return []dbgen.ExpireClaimsRow{{
-			ID:      pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
-			TaskID:  pgtype.UUID{Bytes: [16]byte{3}, Valid: true},
-			Attempt: attempt,
-		}}, nil
-	}
-}
-
-func taskWith(status dbgen.TaskStatus) func(context.Context, pgtype.UUID) (dbgen.Task, error) {
-	return func(ctx context.Context, id pgtype.UUID) (dbgen.Task, error) {
-		return dbgen.Task{ID: id, MaxAttempts: 3, Status: status}, nil
-	}
-}
-
-func TestClaimTasks_ExpiredClaimSchedulesRetry(t *testing.T) {
-	mock := newClaimMock(noRuns)
-	mock.ExpireClaimsFunc = expiredClaim(1)
-	mock.GetTaskFunc = taskWith(dbgen.TaskStatusPending)
-	mock.CreateRunFunc = func(ctx context.Context, arg dbgen.CreateRunParams) (dbgen.Run, error) {
-		assert.Equal(t, int32(2), arg.Attempt)
-		assert.True(t, arg.ScheduledAt.Valid)
-		return dbgen.Run{}, nil
-	}
-
-	_, err := New(mock).ClaimTasks(context.Background(), "q", apiv1.ClaimTasksRequest{Limit: 10, ClaimTimeout: 30})
-	require.NoError(t, err)
-	assert.Len(t, mock.CreateRunCalls(), 1)
-	assert.Empty(t, mock.UpdateTaskStatusCalls())
-}
-
-func TestClaimTasks_ExpiredClaimOnLastAttemptFailsTask(t *testing.T) {
-	mock := newClaimMock(noRuns)
-	mock.ExpireClaimsFunc = expiredClaim(3)
-	mock.GetTaskFunc = taskWith(dbgen.TaskStatusPending)
-	mock.UpdateTaskStatusFunc = func(ctx context.Context, arg dbgen.UpdateTaskStatusParams) error {
-		assert.Equal(t, dbgen.TaskStatusFailed, arg.Status)
-		return nil
-	}
-
-	_, err := New(mock).ClaimTasks(context.Background(), "q", apiv1.ClaimTasksRequest{Limit: 10, ClaimTimeout: 30})
-	require.NoError(t, err)
-	assert.Len(t, mock.UpdateTaskStatusCalls(), 1)
-	assert.Empty(t, mock.CreateRunCalls())
-}
-
-func TestClaimTasks_ExpiredClaimOfFinishedTaskIsNotRetried(t *testing.T) {
-	mock := newClaimMock(noRuns)
-	mock.ExpireClaimsFunc = expiredClaim(1)
-	mock.GetTaskFunc = taskWith(dbgen.TaskStatusCompleted)
-
-	_, err := New(mock).ClaimTasks(context.Background(), "q", apiv1.ClaimTasksRequest{Limit: 10, ClaimTimeout: 30})
-	require.NoError(t, err)
-	assert.Empty(t, mock.CreateRunCalls())
-	assert.Empty(t, mock.UpdateTaskStatusCalls())
 }

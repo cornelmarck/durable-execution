@@ -56,9 +56,6 @@ var _ Store = &StoreMock{}
 //			ExecTxFunc: func(ctx context.Context, fn func(dbgen.Querier) error) error {
 //				panic("mock out the ExecTx method")
 //			},
-//			ExpireClaimsFunc: func(ctx context.Context, queueID pgtype.UUID) ([]dbgen.ExpireClaimsRow, error) {
-//				panic("mock out the ExpireClaims method")
-//			},
 //			ExpireTimedOutWaitersFunc: func(ctx context.Context) ([]dbgen.Run, error) {
 //				panic("mock out the ExpireTimedOutWaiters method")
 //			},
@@ -161,9 +158,6 @@ type StoreMock struct {
 
 	// ExecTxFunc mocks the ExecTx method.
 	ExecTxFunc func(ctx context.Context, fn func(dbgen.Querier) error) error
-
-	// ExpireClaimsFunc mocks the ExpireClaims method.
-	ExpireClaimsFunc func(ctx context.Context, queueID pgtype.UUID) ([]dbgen.ExpireClaimsRow, error)
 
 	// ExpireTimedOutWaitersFunc mocks the ExpireTimedOutWaiters method.
 	ExpireTimedOutWaitersFunc func(ctx context.Context) ([]dbgen.Run, error)
@@ -308,13 +302,6 @@ type StoreMock struct {
 			Ctx context.Context
 			// Fn is the fn argument value.
 			Fn func(dbgen.Querier) error
-		}
-		// ExpireClaims holds details about calls to the ExpireClaims method.
-		ExpireClaims []struct {
-			// Ctx is the ctx argument value.
-			Ctx context.Context
-			// QueueID is the queueID argument value.
-			QueueID pgtype.UUID
 		}
 		// ExpireTimedOutWaiters holds details about calls to the ExpireTimedOutWaiters method.
 		ExpireTimedOutWaiters []struct {
@@ -465,7 +452,6 @@ type StoreMock struct {
 	lockCreateWorkflowRun     sync.RWMutex
 	lockDeleteQueue           sync.RWMutex
 	lockExecTx                sync.RWMutex
-	lockExpireClaims          sync.RWMutex
 	lockExpireTimedOutWaiters sync.RWMutex
 	lockExtendRunClaim        sync.RWMutex
 	lockFailRun               sync.RWMutex
@@ -913,42 +899,6 @@ func (mock *StoreMock) ExecTxCalls() []struct {
 	mock.lockExecTx.RLock()
 	calls = mock.calls.ExecTx
 	mock.lockExecTx.RUnlock()
-	return calls
-}
-
-// ExpireClaims calls ExpireClaimsFunc.
-func (mock *StoreMock) ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]dbgen.ExpireClaimsRow, error) {
-	if mock.ExpireClaimsFunc == nil {
-		panic("StoreMock.ExpireClaimsFunc: method is nil but Store.ExpireClaims was just called")
-	}
-	callInfo := struct {
-		Ctx     context.Context
-		QueueID pgtype.UUID
-	}{
-		Ctx:     ctx,
-		QueueID: queueID,
-	}
-	mock.lockExpireClaims.Lock()
-	mock.calls.ExpireClaims = append(mock.calls.ExpireClaims, callInfo)
-	mock.lockExpireClaims.Unlock()
-	return mock.ExpireClaimsFunc(ctx, queueID)
-}
-
-// ExpireClaimsCalls gets all the calls that were made to ExpireClaims.
-// Check the length with:
-//
-//	len(mockedStore.ExpireClaimsCalls())
-func (mock *StoreMock) ExpireClaimsCalls() []struct {
-	Ctx     context.Context
-	QueueID pgtype.UUID
-} {
-	var calls []struct {
-		Ctx     context.Context
-		QueueID pgtype.UUID
-	}
-	mock.lockExpireClaims.RLock()
-	calls = mock.calls.ExpireClaims
-	mock.lockExpireClaims.RUnlock()
 	return calls
 }
 

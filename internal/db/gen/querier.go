@@ -11,6 +11,8 @@ import (
 )
 
 type Querier interface {
+	// Each claim is an attempt: reclaiming an expired claim increments the run's
+	// attempt, and an expired claim on the last attempt fails the run and its task.
 	ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error)
 	CleanupCompletedRuns(ctx context.Context, ttlSeconds int32) error
 	CleanupEvents(ctx context.Context, ttlSeconds int32) error
@@ -22,8 +24,6 @@ type Querier interface {
 	CreateTask(ctx context.Context, arg CreateTaskParams) (pgtype.UUID, error)
 	CreateWorkflowRun(ctx context.Context, arg CreateWorkflowRunParams) (WorkflowRun, error)
 	DeleteQueue(ctx context.Context, id pgtype.UUID) error
-	// Fails runs whose claim expired, so that an expired claim uses up an attempt.
-	ExpireClaims(ctx context.Context, queueID pgtype.UUID) ([]ExpireClaimsRow, error)
 	ExpireTimedOutWaiters(ctx context.Context) ([]Run, error)
 	ExtendRunClaim(ctx context.Context, arg ExtendRunClaimParams) error
 	FailRun(ctx context.Context, arg FailRunParams) error
