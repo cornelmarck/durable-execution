@@ -11,6 +11,8 @@ import (
 )
 
 type Querier interface {
+	// Each claim uses an attempt. An expired claim on the last attempt fails the
+	// run and its task instead of being reclaimed.
 	ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error)
 	CleanupCompletedRuns(ctx context.Context, ttlSeconds int32) error
 	CleanupEvents(ctx context.Context, ttlSeconds int32) error
@@ -36,11 +38,14 @@ type Querier interface {
 	ListQueues(ctx context.Context) ([]Queue, error)
 	ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsRow, error)
 	ListTasks(ctx context.Context, arg ListTasksParams) ([]ListTasksRow, error)
+	RetryRun(ctx context.Context, arg RetryRunParams) (pgtype.Timestamptz, error)
 	ScheduleRun(ctx context.Context, arg ScheduleRunParams) error
 	SetRunSleeping(ctx context.Context, arg SetRunSleepingParams) error
 	UpdateTaskStatus(ctx context.Context, arg UpdateTaskStatusParams) error
 	UpdateWorkflowRun(ctx context.Context, arg UpdateWorkflowRunParams) (WorkflowRun, error)
 	UpsertCheckpoint(ctx context.Context, arg UpsertCheckpointParams) (Checkpoint, error)
+	// Waking continues the same attempt, so the next claim's increment is undone
+	// here.
 	WakeRunsByEvent(ctx context.Context, waitingEventName pgtype.Text) ([]Run, error)
 }
 

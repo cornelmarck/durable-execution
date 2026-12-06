@@ -151,40 +151,33 @@ func (s *Service) FailRun(ctx context.Context, runID string, req apiv1.FailRunRe
 	}
 
 	err = s.store.ExecTx(ctx, func(q dbgen.Querier) error {
+		if run.Attempt < task.MaxAttempts {
+			// Retry the same run: it waits as pending until the retry delay
+			// has passed, and the next claim counts the next attempt.
+			at, txErr := q.RetryRun(ctx, dbgen.RetryRunParams{
+				ID:           id,
+				Error:        pgtype.Text{String: req.Error, Valid: true},
+				DelaySeconds: retryDelay(task.RetryStrategy, run.Attempt).Seconds(),
+			})
+			if txErr != nil {
+				return txErr
+			}
+			resp.NextRunID = &resp.RunID
+			resp.NextAttemptAt = &at.Time
+			return nil
+		}
+
 		if txErr := q.FailRun(ctx, dbgen.FailRunParams{
 			ID:    id,
 			Error: pgtype.Text{String: req.Error, Valid: true},
 		}); txErr != nil {
 			return txErr
 		}
-
-		if run.Attempt < task.MaxAttempts {
-			delay := retryDelay(task.RetryStrategy, run.Attempt)
-			scheduledAt := time.Now().Add(delay)
-
-			nextRun, txErr := q.CreateRun(ctx, dbgen.CreateRunParams{
-				TaskID:      run.TaskID,
-				Attempt:     run.Attempt + 1,
-				ScheduledAt: pgtype.Timestamptz{Time: scheduledAt, Valid: true},
-			})
-			if txErr != nil {
-				return txErr
-			}
-
-			nextID := uuidString(nextRun.ID)
-			resp.NextRunID = &nextID
-			resp.NextAttemptAt = &scheduledAt
-		} else {
-			now := time.Now()
-			if txErr := q.UpdateTaskStatus(ctx, dbgen.UpdateTaskStatusParams{
-				ID:          task.ID,
-				Status:      dbgen.TaskStatusFailed,
-				CompletedAt: pgtype.Timestamptz{Time: now, Valid: true},
-			}); txErr != nil {
-				return txErr
-			}
-		}
-		return nil
+		return q.UpdateTaskStatus(ctx, dbgen.UpdateTaskStatusParams{
+			ID:          task.ID,
+			Status:      dbgen.TaskStatusFailed,
+			CompletedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
 	})
 	if err != nil {
 		return nil, err
