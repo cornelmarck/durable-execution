@@ -4,8 +4,8 @@ VALUES ($1, $2, $3)
 RETURNING *;
 
 -- name: ClaimRuns :many
--- Each claim is an attempt: reclaiming an expired claim increments the run's
--- attempt, and an expired claim on the last attempt fails the run and its task.
+-- Each claim uses an attempt. An expired claim on the last attempt fails the
+-- run and its task instead of being reclaimed.
 WITH exhausted AS (
     UPDATE runs
     SET status = 'failed', error = 'claim expired', completed_at = now()
@@ -28,7 +28,7 @@ WITH exhausted AS (
 )
 UPDATE runs
 SET status = 'claimed',
-    attempt = CASE WHEN runs.status = 'claimed' THEN runs.attempt + 1 ELSE runs.attempt END,
+    attempt = runs.attempt + 1,
     claimed_at = now(),
     claim_expires_at = now() + make_interval(secs => @claim_timeout_seconds::int)
 WHERE id IN (
@@ -37,9 +37,10 @@ WHERE id IN (
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = @queue_id
       AND t.status = 'pending'
+      AND r.attempt < t.max_attempts
       AND (
           r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now() AND r.attempt < t.max_attempts)
+          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
       )
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
@@ -63,6 +64,15 @@ UPDATE runs
 SET status = 'failed', error = $2, completed_at = now()
 WHERE id = $1;
 
+-- name: RetryRun :one
+UPDATE runs
+SET status = 'pending',
+    error = @error,
+    claim_expires_at = NULL,
+    scheduled_at = now() + make_interval(secs => @delay_seconds::float8)
+WHERE id = @id
+RETURNING scheduled_at;
+
 -- name: ScheduleRun :exec
 UPDATE runs
 SET scheduled_at = $2
@@ -77,8 +87,11 @@ SET status = 'sleeping',
 WHERE id = $1;
 
 -- name: WakeRunsByEvent :many
+-- Waking continues the same attempt, so the next claim's increment is undone
+-- here.
 UPDATE runs
 SET status = 'pending',
+    attempt = attempt - 1,
     waiting_event_name = NULL,
     waiting_step_name = NULL,
     waiting_timeout_at = NULL

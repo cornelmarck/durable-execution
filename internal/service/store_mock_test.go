@@ -98,6 +98,9 @@ var _ Store = &StoreMock{}
 //			ListTasksFunc: func(ctx context.Context, arg dbgen.ListTasksParams) ([]dbgen.ListTasksRow, error) {
 //				panic("mock out the ListTasks method")
 //			},
+//			RetryRunFunc: func(ctx context.Context, arg dbgen.RetryRunParams) (pgtype.Timestamptz, error) {
+//				panic("mock out the RetryRun method")
+//			},
 //			ScheduleRunFunc: func(ctx context.Context, arg dbgen.ScheduleRunParams) error {
 //				panic("mock out the ScheduleRun method")
 //			},
@@ -200,6 +203,9 @@ type StoreMock struct {
 
 	// ListTasksFunc mocks the ListTasks method.
 	ListTasksFunc func(ctx context.Context, arg dbgen.ListTasksParams) ([]dbgen.ListTasksRow, error)
+
+	// RetryRunFunc mocks the RetryRun method.
+	RetryRunFunc func(ctx context.Context, arg dbgen.RetryRunParams) (pgtype.Timestamptz, error)
 
 	// ScheduleRunFunc mocks the ScheduleRun method.
 	ScheduleRunFunc func(ctx context.Context, arg dbgen.ScheduleRunParams) error
@@ -397,6 +403,13 @@ type StoreMock struct {
 			// Arg is the arg argument value.
 			Arg dbgen.ListTasksParams
 		}
+		// RetryRun holds details about calls to the RetryRun method.
+		RetryRun []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+			// Arg is the arg argument value.
+			Arg dbgen.RetryRunParams
+		}
 		// ScheduleRun holds details about calls to the ScheduleRun method.
 		ScheduleRun []struct {
 			// Ctx is the ctx argument value.
@@ -466,6 +479,7 @@ type StoreMock struct {
 	lockListQueues            sync.RWMutex
 	lockListRuns              sync.RWMutex
 	lockListTasks             sync.RWMutex
+	lockRetryRun              sync.RWMutex
 	lockScheduleRun           sync.RWMutex
 	lockSetRunSleeping        sync.RWMutex
 	lockUpdateTaskStatus      sync.RWMutex
@@ -1395,6 +1409,42 @@ func (mock *StoreMock) ListTasksCalls() []struct {
 	mock.lockListTasks.RLock()
 	calls = mock.calls.ListTasks
 	mock.lockListTasks.RUnlock()
+	return calls
+}
+
+// RetryRun calls RetryRunFunc.
+func (mock *StoreMock) RetryRun(ctx context.Context, arg dbgen.RetryRunParams) (pgtype.Timestamptz, error) {
+	if mock.RetryRunFunc == nil {
+		panic("StoreMock.RetryRunFunc: method is nil but Store.RetryRun was just called")
+	}
+	callInfo := struct {
+		Ctx context.Context
+		Arg dbgen.RetryRunParams
+	}{
+		Ctx: ctx,
+		Arg: arg,
+	}
+	mock.lockRetryRun.Lock()
+	mock.calls.RetryRun = append(mock.calls.RetryRun, callInfo)
+	mock.lockRetryRun.Unlock()
+	return mock.RetryRunFunc(ctx, arg)
+}
+
+// RetryRunCalls gets all the calls that were made to RetryRun.
+// Check the length with:
+//
+//	len(mockedStore.RetryRunCalls())
+func (mock *StoreMock) RetryRunCalls() []struct {
+	Ctx context.Context
+	Arg dbgen.RetryRunParams
+} {
+	var calls []struct {
+		Ctx context.Context
+		Arg dbgen.RetryRunParams
+	}
+	mock.lockRetryRun.RLock()
+	calls = mock.calls.RetryRun
+	mock.lockRetryRun.RUnlock()
 	return calls
 }
 

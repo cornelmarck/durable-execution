@@ -124,8 +124,7 @@ func createTestTask(t *testing.T, s *Store, queueID pgtype.UUID, name string) pg
 func createTestRun(t *testing.T, s *Store, taskID pgtype.UUID) dbgen.Run {
 	t.Helper()
 	run, err := s.CreateRun(context.Background(), dbgen.CreateRunParams{
-		TaskID:  taskID,
-		Attempt: 1,
+		TaskID: taskID,
 	})
 	require.NoError(t, err)
 	return run
@@ -381,6 +380,78 @@ func TestRuns(t *testing.T) {
 		got, err = s.GetRun(ctx, otherRun.ID)
 		require.NoError(t, err)
 		assert.Equal(t, dbgen.RunStatusClaimed, got.Status, "other queues are left alone")
+	})
+
+	t.Run("retried run waits as pending and is claimed again", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "retry-queue")
+		run := createTestRun(t, s, createTestTask(t, s, q.ID, "retry-task")) // max 3 attempts
+
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+
+		at, err := s.RetryRun(ctx, dbgen.RetryRunParams{ID: run.ID, Error: validText("boom"), DelaySeconds: 60})
+		require.NoError(t, err)
+		assert.WithinDuration(t, time.Now().Add(time.Minute), at.Time, 5*time.Second)
+		got, err := s.GetRun(ctx, run.ID)
+		require.NoError(t, err)
+		assert.Equal(t, dbgen.RunStatusPending, got.Status)
+		assert.Equal(t, "boom", got.Error.String)
+		assert.Equal(t, int32(1), got.Attempt)
+		assert.False(t, got.ClaimExpiresAt.Valid)
+
+		claimed, err = s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, claimed, "not before the retry delay")
+
+		_, err = s.RetryRun(ctx, dbgen.RetryRunParams{ID: run.ID, Error: validText("boom"), DelaySeconds: 0})
+		require.NoError(t, err)
+		claimed, err = s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, claimed, 1)
+		assert.Equal(t, run.ID, claimed[0].ID)
+		assert.Equal(t, int32(2), claimed[0].Attempt)
+	})
+
+	t.Run("waking a run keeps its attempt", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "wake-queue")
+		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{QueueID: q.ID, TaskName: "waits", MaxAttempts: 1})
+		require.NoError(t, err)
+		run := createTestRun(t, s, taskID)
+
+		_, err = s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		require.NoError(t, s.SetRunSleeping(ctx, dbgen.SetRunSleepingParams{
+			ID:               run.ID,
+			WaitingEventName: validText("ev"),
+			WaitingStepName:  validText("step"),
+			WaitingTimeoutAt: validTimestamptz(time.Now().Add(time.Hour)),
+		}))
+		_, err = s.WakeRunsByEvent(ctx, validText("ev"))
+		require.NoError(t, err)
+
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		require.Len(t, claimed, 1, "claimable again despite max_attempts 1")
+		assert.Equal(t, int32(1), claimed[0].Attempt)
+	})
+
+	t.Run("claim skips runs with no attempts left", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := context.Background()
+		q := createTestQueue(t, s, "used-queue")
+		taskID, err := s.CreateTask(ctx, dbgen.CreateTaskParams{QueueID: q.ID, TaskName: "used", MaxAttempts: 1})
+		require.NoError(t, err)
+		_, err = s.CreateRun(ctx, dbgen.CreateRunParams{TaskID: taskID, Attempt: 1})
+		require.NoError(t, err)
+
+		claimed, err := s.ClaimRuns(ctx, dbgen.ClaimRunsParams{ClaimTimeoutSeconds: 60, QueueID: q.ID, Limit: 10})
+		require.NoError(t, err)
+		assert.Empty(t, claimed)
 	})
 
 	t.Run("complete run", func(t *testing.T) {

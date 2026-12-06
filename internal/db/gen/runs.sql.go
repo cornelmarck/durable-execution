@@ -34,7 +34,7 @@ WITH exhausted AS (
 )
 UPDATE runs
 SET status = 'claimed',
-    attempt = CASE WHEN runs.status = 'claimed' THEN runs.attempt + 1 ELSE runs.attempt END,
+    attempt = runs.attempt + 1,
     claimed_at = now(),
     claim_expires_at = now() + make_interval(secs => $1::int)
 WHERE id IN (
@@ -43,9 +43,10 @@ WHERE id IN (
     JOIN tasks t ON t.id = r.task_id
     WHERE t.queue_id = $2
       AND t.status = 'pending'
+      AND r.attempt < t.max_attempts
       AND (
           r.status = 'pending'
-          OR (r.status = 'claimed' AND r.claim_expires_at <= now() AND r.attempt < t.max_attempts)
+          OR (r.status = 'claimed' AND r.claim_expires_at <= now())
       )
       AND (r.scheduled_at IS NULL OR r.scheduled_at <= now())
     ORDER BY r.created_at ASC
@@ -88,8 +89,8 @@ type ClaimRunsRow struct {
 	TaskMaxAttempts   int32              `json:"task_max_attempts"`
 }
 
-// Each claim is an attempt: reclaiming an expired claim increments the run's
-// attempt, and an expired claim on the last attempt fails the run and its task.
+// Each claim uses an attempt. An expired claim on the last attempt fails the
+// run and its task instead of being reclaimed.
 func (q *Queries) ClaimRuns(ctx context.Context, arg ClaimRunsParams) ([]ClaimRunsRow, error) {
 	rows, err := q.db.Query(ctx, claimRuns, arg.ClaimTimeoutSeconds, arg.QueueID, arg.Limit)
 	if err != nil {
@@ -374,6 +375,29 @@ func (q *Queries) ListRuns(ctx context.Context, arg ListRunsParams) ([]ListRunsR
 	return items, nil
 }
 
+const retryRun = `-- name: RetryRun :one
+UPDATE runs
+SET status = 'pending',
+    error = $1,
+    claim_expires_at = NULL,
+    scheduled_at = now() + make_interval(secs => $2::float8)
+WHERE id = $3
+RETURNING scheduled_at
+`
+
+type RetryRunParams struct {
+	Error        pgtype.Text `json:"error"`
+	DelaySeconds float64     `json:"delay_seconds"`
+	ID           pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) RetryRun(ctx context.Context, arg RetryRunParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, retryRun, arg.Error, arg.DelaySeconds, arg.ID)
+	var scheduled_at pgtype.Timestamptz
+	err := row.Scan(&scheduled_at)
+	return scheduled_at, err
+}
+
 const scheduleRun = `-- name: ScheduleRun :exec
 UPDATE runs
 SET scheduled_at = $2
@@ -419,6 +443,7 @@ func (q *Queries) SetRunSleeping(ctx context.Context, arg SetRunSleepingParams) 
 const wakeRunsByEvent = `-- name: WakeRunsByEvent :many
 UPDATE runs
 SET status = 'pending',
+    attempt = attempt - 1,
     waiting_event_name = NULL,
     waiting_step_name = NULL,
     waiting_timeout_at = NULL
@@ -426,6 +451,8 @@ WHERE status = 'sleeping' AND waiting_event_name = $1
 RETURNING id, task_id, attempt, status, result, error, claimed_at, claim_expires_at, scheduled_at, waiting_event_name, waiting_step_name, waiting_timeout_at, created_at, completed_at
 `
 
+// Waking continues the same attempt, so the next claim's increment is undone
+// here.
 func (q *Queries) WakeRunsByEvent(ctx context.Context, waitingEventName pgtype.Text) ([]Run, error) {
 	rows, err := q.db.Query(ctx, wakeRunsByEvent, waitingEventName)
 	if err != nil {

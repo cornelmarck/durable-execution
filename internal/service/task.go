@@ -82,8 +82,7 @@ func (s *Service) CreateTask(ctx context.Context, queueName string, req apiv1.Cr
 		}
 
 		run, txErr := q.CreateRun(ctx, dbgen.CreateRunParams{
-			TaskID:  taskID,
-			Attempt: 1,
+			TaskID: taskID,
 		})
 		if txErr != nil {
 			return txErr

@@ -114,8 +114,10 @@ func TestRetryDelay(t *testing.T) {
 func TestFailRun_Retry(t *testing.T) {
 	taskID := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
 	runID := pgtype.UUID{Bytes: [16]byte{2}, Valid: true}
-	nextRunID := pgtype.UUID{Bytes: [16]byte{3}, Valid: true}
+	retryAt := time.Now().Add(time.Second)
 
+	// FailRunFunc and CreateRunFunc are left unset: the run is retried in place,
+	// not failed or replaced.
 	mock := &StoreMock{
 		GetRunFunc: func(ctx context.Context, id pgtype.UUID) (dbgen.Run, error) {
 			return dbgen.Run{
@@ -130,14 +132,10 @@ func TestFailRun_Retry(t *testing.T) {
 				MaxAttempts: 3,
 			}, nil
 		},
-		FailRunFunc: func(ctx context.Context, arg dbgen.FailRunParams) error {
-			return nil
-		},
-		CreateRunFunc: func(ctx context.Context, arg dbgen.CreateRunParams) (dbgen.Run, error) {
-			assert.Equal(t, int32(2), arg.Attempt)
-			assert.Equal(t, taskID, arg.TaskID)
-			assert.True(t, arg.ScheduledAt.Valid)
-			return dbgen.Run{ID: nextRunID}, nil
+		RetryRunFunc: func(ctx context.Context, arg dbgen.RetryRunParams) (pgtype.Timestamptz, error) {
+			assert.Equal(t, "boom", arg.Error.String)
+			assert.Equal(t, defaultRetryDelay.Seconds(), arg.DelaySeconds)
+			return pgtype.Timestamptz{Time: retryAt, Valid: true}, nil
 		},
 	}
 	mock.ExecTxFunc = func(ctx context.Context, fn func(dbgen.Querier) error) error {
@@ -148,8 +146,11 @@ func TestFailRun_Retry(t *testing.T) {
 	resp, err := svc.FailRun(context.Background(), "00000001-0000-0000-0000-000000000000", apiv1.FailRunRequest{Error: "boom"})
 	require.NoError(t, err)
 	assert.Equal(t, apiv1.RunStatusFailed, resp.Status)
-	assert.NotNil(t, resp.NextRunID)
-	assert.NotNil(t, resp.NextAttemptAt)
+	require.NotNil(t, resp.NextRunID)
+	assert.Equal(t, "00000001-0000-0000-0000-000000000000", *resp.NextRunID, "the same run is retried")
+	require.NotNil(t, resp.NextAttemptAt)
+	assert.Equal(t, retryAt, *resp.NextAttemptAt)
+	assert.Len(t, mock.RetryRunCalls(), 1)
 }
 
 func TestFailRun_NoRetry(t *testing.T) {
